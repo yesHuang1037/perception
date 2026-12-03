@@ -1,19 +1,20 @@
 /**:
   ros__parameters:
     map:
-      resolution: 0.1                 # 概率栅格边长（m）
+      integration_frame: "odom"      # 体素存储、边界和 C++ 查询使用的坐标系
+      resolution: 0.05                 # 概率栅格边长（m）
       size: [20.0, 20.0, 4.0]        # 局部地图 XYZ 全长（m）；内部按栅格对齐为奇数尺寸
       virtual_height_range: [-2.0, 3.0] # 地图坐标系中的 [虚拟地面, 虚拟顶面]（m）
       sliding:
         enabled: true
-        threshold: 0.3               # 雷达离当前中心超过此距离时移动窗口（m）
+        threshold: 0.05               # 里程计子帧离当前中心超过此距离时移动窗口（m）
         fixed_origin: [0.0, 0.0, 0.0] # 关闭滑动时使用的固定中心（m）
       filter:
         point_stride: 2              # 帧内每 N 个候选点保留 1 个；1 表示不抽样
         intensity_enabled: false     # 开启后要求 PointCloud2 包含 float32 intensity
         intensity_min: 0.0           # 保留 intensity >= 此值的点，量纲取决于雷达
       raycasting:
-        enabled: true                 # false：主要更新落点，不沿射线更新自由证据
+        enabled: true                 # false：只融合落点，不查雷达外参或清空雷达近场
         batch_size: 1                 # 累积 N 对消息后提交；同批同一格有命中时只用命中
         update_box: [18.0, 18.0, 4.0] # 雷达附近射线更新盒 XYZ 全长（m）
         range: [0.3, 8.0]            # [沿射线清空起始距离, 最大射线长度]（m）
@@ -25,7 +26,7 @@
         occupied: 0.65                 # 大于等于该值为占据；中间为未知
         max: 0.97                      # 置信度上限
       inflation:
-        resolution: 0.2               # 膨胀格边长（m）；向上对齐为概率分辨率的整数倍
+        resolution: 0.1               # 膨胀格边长（m）；向上对齐为概率分辨率的整数倍
         steps: 1                      # 占据膨胀的范围（膨胀格步数）；不是米
         unknown_enabled: false
         unknown_steps: 1              # 开启未知膨胀时的膨胀格步数
@@ -34,5 +35,5 @@
         enabled: false                # 未知格紧邻已知空闲格时记为 frontier
       esdf:
         enabled: false
-        resolution: 0.2               # ESDF 格边长（m）；对齐至最近的概率格整数倍
-        update_box: [5.0, 5.0, 3.0]   # 雷达附近距离场的更新盒 XYZ 全长（m）
+        resolution: 0.1               # ESDF 格边长（m）；对齐至最近的概率格整数倍
+        update_box: [5.0, 5.0, 3.0]   # 跟踪参考帧附近的距离场更新盒 XYZ 全长（m）

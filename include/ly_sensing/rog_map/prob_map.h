@@ -25,6 +25,7 @@
 #pragma once
 
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <ly_sensing/rog_map/inf_map.h>
 #include <ly_sensing/rog_map/free_cnt_map.h>
@@ -108,6 +109,9 @@ namespace rog_map {
         UpdateResult updateProbMap(const PointCloud &cloud, const Pose &pose);
 
     protected:
+        /// 点云、跟踪位置与可选的射线原点均在地图系（m）。无原点时不做近场初始化。
+        UpdateResult updateProbMap(const PointCloud &cloud, const Vec3f &tracking_position,
+                                   const std::optional<Vec3f> &ray_origin);
         rog_map::Config cfg_;
         InfMap::Ptr inf_map_;
         FreeCntMap::Ptr fcnt_map_;
@@ -167,11 +171,11 @@ namespace rog_map {
         void missPointUpdate(const Vec3f &pos, const int &hash_id, const int &hit_num);
 
         /// 过滤地图系点云并从雷达原点追踪射线，累计各体素本批次的 hit/miss。
-        void raycastProcess(const PointCloud &input_cloud, const Vec3f &cur_odom);
+        void raycastProcess(const PointCloud &input_cloud, const Vec3f &ray_origin);
 
         void insertUpdateCandidate(const Vec3i &id_g, bool is_hit);
 
-        void updateLocalBox(const Vec3f &cur_odom);
+        void updateLocalBox(const Vec3f &ray_origin);
 
         void resetLocalMap() override;
     };

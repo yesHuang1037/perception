@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -74,6 +75,20 @@ PointCloud readCloud(const PointCloud2 & message, bool require_intensity) {
     }
     cloud.is_dense = true;
     return cloud;
+}
+
+void transformCloud(PointCloud & cloud, const Eigen::Isometry3d & target_from_cloud) {
+    auto out = cloud.begin();
+    for (auto p = cloud.begin(); p != cloud.end(); ++p) {
+        const Vec3 pt = target_from_cloud * Vec3{p->x, p->y, p->z};
+        if (!pt.allFinite() || pt.cwiseAbs().maxCoeff() > std::numeric_limits<float>::max()) continue;
+        if (out != p) *out = *p;
+        out->x = static_cast<float>(pt.x());
+        out->y = static_cast<float>(pt.y());
+        out->z = static_cast<float>(pt.z());
+        ++out;
+    }
+    if (out != cloud.end()) cloud.erase(out, cloud.end());
 }
 
 }  // namespace ly_sensing::ros

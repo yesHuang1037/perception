@@ -18,6 +18,8 @@ find_package(geometry_msgs REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(message_filters REQUIRED)
 find_package(pcl_conversions REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(tf2_ros REQUIRED)
 
 add_library(ly_sensing_core SHARED
   src/core/config.cpp
@@ -48,7 +50,7 @@ add_executable(ly_sensing_node
 set_target_properties(ly_sensing_node PROPERTIES CXX_EXTENSIONS OFF)
 ament_target_dependencies(ly_sensing_node
   rclcpp rcl_interfaces builtin_interfaces std_msgs sensor_msgs nav_msgs geometry_msgs
-  visualization_msgs message_filters pcl_conversions
+  visualization_msgs message_filters pcl_conversions tf2 tf2_ros
 )
 target_link_libraries(ly_sensing_node ly_sensing_core)
 
@@ -62,4 +64,15 @@ install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config launch licenses DESTINATION share/${PROJECT_NAME})
 install(FILES README.md DESTINATION share/${PROJECT_NAME})
 ament_export_targets(export_ly_sensing HAS_LIBRARY_TARGET)
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  find_package(launch_testing_ament_cmake REQUIRED)
+  ament_add_gtest(test_map_update test/test_map_update.cpp)
+  if(TARGET test_map_update)
+    target_link_libraries(test_map_update ly_sensing_core)
+  endif()
+  add_launch_test(test/test_tf_pipeline.py TIMEOUT 60)
+endif()
+
 ament_package(CONFIG_EXTRAS cmake/core_dependencies.cmake)

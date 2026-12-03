@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ly_sensing/rog_map/prob_map.h>
+#include <optional>
 
 namespace ly_sensing {
 
@@ -22,6 +23,12 @@ public:
 
     /// cloud 已处于地图系；lidar_pose.first 是同帧雷达原点（m）。返回本次更新结果。
     UpdateResult updateMap(const PointCloud & cloud, const Pose & lidar_pose);
+
+    /// 坐标均在建图系（m）。tracking_position 用于滑窗及 ESDF。
+    /// 射线启用时必须提供 ray_origin；未提供原点时不清空雷达近场。
+    /// 返回本次更新状态：拒绝、待提交、仅滑动或已提交。
+    UpdateResult updateMap(const PointCloud & cloud, const Vec3 & tracking_position,
+        const std::optional<Vec3> & ray_origin);
 
     /// 检查地图系线段（含起点、终点）。窗口外或未有地图时返回 false。
     /// use_inflation=true 加查膨胀障碍；unknown_is_occupied=true 要求原始体素已知空闲。

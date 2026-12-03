@@ -290,28 +290,49 @@ void ProbMap::slideAllMap(const rog_map::Vec3f& pos) {
 }
 
 UpdateResult ProbMap::updateProbMap(const PointCloud& cloud, const Pose& pose) {
-    const Vec3f& pos = pose.first;
-    if (cloud.empty() || !pos.allFinite() ||
-        pos.cwiseAbs().maxCoeff() / cfg_.resolution >= std::numeric_limits<int>::max() / 8.0 ||
-        pos.z() <= cfg_.virtual_ground_height || pos.z() >= cfg_.virtual_ceil_height) {
+    // 旧接口用雷达位置跟踪，并保留原有的首次近场初始化。
+    return updateProbMap(cloud, pose.first, pose.first);
+}
+
+UpdateResult ProbMap::updateProbMap(const PointCloud& cloud, const Vec3f& tracking_position,
+                                    const std::optional<Vec3f>& ray_origin) {
+    const auto valid_position = [this](const Vec3f& p) {
+        return p.allFinite() &&
+            p.cwiseAbs().maxCoeff() / cfg_.resolution < std::numeric_limits<int>::max() / 8.0 &&
+            p.z() > cfg_.virtual_ground_height && p.z() < cfg_.virtual_ceil_height;
+    };
+    if (cloud.empty() || !valid_position(tracking_position) ||
+        (ray_origin && !valid_position(*ray_origin)) || (cfg_.raycasting_en && !ray_origin)) {
         return UpdateResult::Rejected;
     }
-    if (!insideLocalMap(pos)) {
-        if (!cfg_.map_sliding_en) return UpdateResult::Rejected;
+    const bool outside_window = !insideLocalMap(tracking_position);
+    if (outside_window && !cfg_.map_sliding_en) return UpdateResult::Rejected;
+    const bool slide = cfg_.map_sliding_en && (outside_window ||
+        (raycast_data_.batch_update_counter == 0 &&
+         (map_empty_ || (tracking_position - local_map_origin_d_).norm() > cfg_.map_sliding_thresh)));
+
+    if (cfg_.raycasting_en) {
+        // 射线裁剪假定原点在局部窗口内。检查本帧会使用的窗口，再移动或写入地图。
+        Vec3i center = local_map_origin_i_, ray_index;
+        if (slide) posToGlobalIndex(tracking_position, center);
+        posToGlobalIndex(*ray_origin, ray_index);
+        if (((ray_index - center).cwiseAbs().array() > sc_.half_map_size_i.array()).any()) {
+            return UpdateResult::Rejected;
+        }
+    }
+    if (outside_window) {
         // 旧批次索引不能在滑动后的窗口中使用；当前帧只用于重新定位窗口。
         discardUpdateBatch();
-        slideAllMap(pos);
+        slideAllMap(tracking_position);
         return UpdateResult::WindowShifted;
     }
     TimeConsuming tc("updateMap", false);
     time_consuming_[4] = cloud.size();
-    if (raycast_data_.batch_update_counter == 0 && cfg_.map_sliding_en &&
-        (map_empty_ || (pos - local_map_origin_d_).norm() > cfg_.map_sliding_thresh)) {
-        slideAllMap(pos);
-    }
-    updateLocalBox(pos);
+    if (slide) slideAllMap(tracking_position);
+    const Vec3f& update_center = cfg_.raycasting_en ? *ray_origin : tracking_position;
+    updateLocalBox(update_center);
     TimeConsuming t_raycast("raycast", false);
-    raycastProcess(cloud, pos);
+    raycastProcess(cloud, update_center);
     time_consuming_[1] = t_raycast.stop();
     ++raycast_data_.batch_update_counter;
     if (raycast_data_.batch_update_counter < cfg_.batch_update_size) return UpdateResult::Buffered;
@@ -324,7 +345,7 @@ UpdateResult ProbMap::updateProbMap(const PointCloud& cloud, const Pose& pose) {
     map_empty_ = false;
 
     // 保留原始近场初始化，只处理本实例首次提交时仍在窗口内的体素。
-    if (!near_field_initialized_) {
+    if (ray_origin && !near_field_initialized_) {
         near_field_initialized_ = true;
         const double radius = cfg_.raycast_range_min;
         const int steps = static_cast<int>(std::floor(2.0 * radius / cfg_.resolution));
@@ -332,12 +353,12 @@ UpdateResult ProbMap::updateProbMap(const PointCloud& cloud, const Pose& pose) {
             for (int y = 0; y <= steps; ++y)
                 for (int z = 0; z <= steps; ++z) {
                     const Vec3f offset = Vec3f(x, y, z) * cfg_.resolution - Vec3f::Constant(radius);
-                    const Vec3f point = pos + offset;
+                    const Vec3f point = *ray_origin + offset;
                     if (offset.squaredNorm() <= cfg_.sqr_raycast_range_min && insideLocalMap(point))
                         missPointUpdate(point, getHashIndexFromPos(point), 999);
                 }
     }
-    if (esdf_map_) esdf_map_->updateESDF3D(pos);
+    if (esdf_map_) esdf_map_->updateESDF3D(tracking_position);
     inf_map_->getInflationNumAndTime(time_consuming_[6], time_consuming_[3]);
     time_consuming_[0] = tc.stop();
     return UpdateResult::Committed;
@@ -620,21 +641,22 @@ void ProbMap::missPointUpdate(const Vec3f& pos, const int& hash_id, const int& h
     }
 }
 
-void ProbMap::raycastProcess(const PointCloud& input_cloud, const Vec3f& cur_odom) {
+void ProbMap::raycastProcess(const PointCloud& input_cloud, const Vec3f& ray_origin) {
     // bounding box of updated region
     if (raycast_data_.batch_update_counter == 0) {
-        raycast_data_.cache_box_min = cur_odom;
-        raycast_data_.cache_box_max = cur_odom;
+        raycast_data_.cache_box_min = ray_origin;
+        raycast_data_.cache_box_max = ray_origin;
     } else {
-        raycast_data_.cache_box_min = raycast_data_.cache_box_min.cwiseMin(cur_odom);
-        raycast_data_.cache_box_max = raycast_data_.cache_box_max.cwiseMax(cur_odom);
+        raycast_data_.cache_box_min = raycast_data_.cache_box_min.cwiseMin(ray_origin);
+        raycast_data_.cache_box_max = raycast_data_.cache_box_max.cwiseMax(ray_origin);
     }
     Vec3f raycast_box_min, raycast_box_max;
 
     {
         std::lock_guard<std::mutex> lck{raycast_data_.raycast_range_mtx};
-        raycast_box_max = raycast_data_.local_update_box_max;
-        raycast_box_min = raycast_data_.local_update_box_min;
+        // 边界以体素中心表示。雷达在最外层体素时，原点仍应位于裁剪盒内。
+        raycast_box_max = raycast_data_.local_update_box_max.cwiseMax(ray_origin);
+        raycast_box_min = raycast_data_.local_update_box_min.cwiseMin(ray_origin);
     }
 
     /// Step 1; Raycast and add to update cache.
@@ -689,33 +711,40 @@ void ProbMap::raycastProcess(const PointCloud& input_cloud, const Vec3f& cur_odo
         if (p.z() > cfg_.virtual_ceil_height ) {
             update_hit = false;
             // find the intersect point with the ceil
-            const double dz = p.z() - cur_odom.z();
-            const double pc = cfg_.virtual_ceil_height - cur_odom.z();
-            p = cur_odom + (p - cur_odom) * (pc / dz);
+            const double dz = p.z() - ray_origin.z();
+            const double pc = cfg_.virtual_ceil_height - ray_origin.z();
+            p = ray_origin + (p - ray_origin) * (pc / dz);
         }else if (p.z() < cfg_.virtual_ground_height) {
             update_hit = false;
             // find the intersect point with the ground
-            const double dz = p.z() - cur_odom.z();
-            const double pc = cfg_.virtual_ground_height - cur_odom.z();
-            p = cur_odom + (p - cur_odom) * (pc / dz);
+            const double dz = p.z() - ray_origin.z();
+            const double pc = cfg_.virtual_ground_height - ray_origin.z();
+            p = ray_origin + (p - ray_origin) * (pc / dz);
         }
 
         // 1.4) bounding box filter
         // raycasting max
-        const double sqr_dis = (p - cur_odom).squaredNorm();
+        const double sqr_dis = (p - ray_origin).squaredNorm();
         if (sqr_dis > cfg_.sqr_raycast_range_max) {
             double k = cfg_.raycast_range_max / sqrt(sqr_dis);
-            p = k * (p - cur_odom) + cur_odom;
+            p = k * (p - ray_origin) + ray_origin;
             update_hit = false;
         }
 
         // local map bound
         if (((p - raycast_box_min).minCoeff() < 0) ||
             ((p - raycast_box_max).maxCoeff() > 0)) {
-            p = lineBoxIntersectPoint(p,
-                                      cur_odom,
-                                      raycast_box_min,
-                                      raycast_box_max);
+            // 从盒内沿线段求离开盒子的第一个位置。原点在盒面时，离开位置可以等于原点。
+            const Vec3f delta = p - ray_origin;
+            double exit = 1.0;
+            for (int axis = 0; axis < 3; ++axis) {
+                if (delta[axis] > 0.0) {
+                    exit = std::min(exit, (raycast_box_max[axis] - ray_origin[axis]) / delta[axis]);
+                } else if (delta[axis] < 0.0) {
+                    exit = std::min(exit, (raycast_box_min[axis] - ray_origin[axis]) / delta[axis]);
+                }
+            }
+            p = ray_origin + std::max(0.0, exit - 1e-3) * delta;
             update_hit = false;
         }
 
@@ -736,10 +765,10 @@ void ProbMap::raycastProcess(const PointCloud& input_cloud, const Vec3f& cur_odo
     if(cfg_.raycasting_en) {
         // 4) process all inf points, updae free probability
         for (const auto& p : raycasting_cloud) {
-            const Vec3f delta = p - cur_odom;
+            const Vec3f delta = p - ray_origin;
             const double length = delta.norm();
             if (length <= cfg_.raycast_range_min) continue;
-            const Vec3f raycast_start = delta * (cfg_.raycast_range_min / length) + cur_odom;
+            const Vec3f raycast_start = delta * (cfg_.raycast_range_min / length) + ray_origin;
             if (!raycast_data_.raycaster.setInput(raycast_start, p)) continue;
             Vec3f ray_pt;
             while (raycast_data_.raycaster.step(ray_pt)) {
@@ -765,7 +794,7 @@ void ProbMap::insertUpdateCandidate(const Vec3i& id_g, bool is_hit) {
     if (is_hit && hits < limit) ++hits;
 }
 
-void ProbMap::updateLocalBox(const Vec3f& cur_odom) {
+void ProbMap::updateLocalBox(const Vec3f& ray_origin) {
     /* This function is only used for decide the local update range
      * and do not related to the map origin and map bound
      * the map origin and map bound is only update in [SlidingMap::mapSliding(const Vec3f &odom)]
@@ -773,12 +802,11 @@ void ProbMap::updateLocalBox(const Vec3f& cur_odom) {
     // The local map should be inside in index wise
     // update: the virtual floor and ceil should not influence the raycasting.
     // 2) local map size
-    // The update box should follow odom.
-    // The local map should follow current map center.
+    // The update box follows the ray origin; the local map follows the tracking position.
     std::lock_guard<std::mutex> lck(raycast_data_.raycast_range_mtx);
 
-    Vec3i cur_odom_i;
-    posToGlobalIndex(cur_odom, cur_odom_i);
+    Vec3i ray_origin_i;
+    posToGlobalIndex(ray_origin, ray_origin_i);
     Vec3i local_updatebox_min_i, local_updatebox_max_i;
 
     if (!cfg_.raycasting_en) {
@@ -786,8 +814,8 @@ void ProbMap::updateLocalBox(const Vec3f& cur_odom) {
         raycast_data_.local_update_box_max = local_map_bound_max_d_;
         return;
     }
-    local_updatebox_max_i = cur_odom_i + cfg_.half_local_update_box_i;
-    local_updatebox_min_i = cur_odom_i - cfg_.half_local_update_box_i;
+    local_updatebox_max_i = ray_origin_i + cfg_.half_local_update_box_i;
+    local_updatebox_min_i = ray_origin_i - cfg_.half_local_update_box_i;
 
     globalIndexToPos(local_updatebox_min_i, raycast_data_.local_update_box_min);
     globalIndexToPos(local_updatebox_max_i, raycast_data_.local_update_box_max);

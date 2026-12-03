@@ -12,6 +12,11 @@ UpdateResult LySensing::updateMap(const PointCloud & cloud, const Pose & lidar_p
     return updateProbMap(cloud, lidar_pose);
 }
 
+UpdateResult LySensing::updateMap(const PointCloud & cloud, const Vec3 & tracking_position,
+    const std::optional<Vec3> & ray_origin) {
+    return updateProbMap(cloud, tracking_position, ray_origin);
+}
+
 bool LySensing::isLineFree(const Vec3 & start, const Vec3 & end,
     bool use_inflation, bool unknown_is_occupied) const {
     const auto clear = [&](const Vec3 & point) {

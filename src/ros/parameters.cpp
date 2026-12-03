@@ -32,6 +32,14 @@ public:
         return value;
     }
 
+    std::string frame(const std::string & name, const char * fallback, bool allow_empty = false) {
+        auto value = get<std::string>(name, fallback);
+        if (!(allow_empty && value.empty()) && !validFrame(value)) {
+            throw std::invalid_argument(name + ": expected a TF frame without whitespace or a leading '/'");
+        }
+        return value;
+    }
+
     int integer(const std::string & name, int fallback, int low, int high = std::numeric_limits<int>::max()) {
         const auto value = get<int64_t>(name, fallback);
         if (value < low || value > high) {
@@ -61,14 +69,28 @@ private:
 };
 }  // namespace
 
+bool validFrame(const std::string & frame) {
+    return !frame.empty() && frame.front() != '/' && std::none_of(frame.begin(), frame.end(),
+        [](unsigned char c) { return std::isspace(c); });
+}
+
 NodeConfig loadParameters(rclcpp::Node & node) {
+    const auto & overrides = node.get_node_parameters_interface()->get_parameter_overrides();
+    if (overrides.count("input.map_frame")) {
+        throw std::invalid_argument("input.map_frame was removed; set map.integration_frame for storage "
+            "and visualization.output_frame for output; input frames now come from message headers");
+    }
     Parameters p(node);
     NodeConfig config{};
     auto & input = config.input;
     input.cloud_topic = p.text("input.cloud_topic", "~/input/cloud");
     input.odom_topic = p.text("input.odom_topic", "~/input/odom");
-    input.map_frame = p.text("input.map_frame", "map");
-    input.odom_child_frame = p.text("input.odom_child_frame", "lidar_link");
+    input.odom_child_frame = p.frame("input.odom_child_frame", "base_link");
+    input.lidar_frame = p.frame("input.lidar_frame", "lidar_link");
+    input.tf_timeout_sec = p.get("input.tf_timeout_sec", 0.05);
+    if (!std::isfinite(input.tf_timeout_sec) || input.tf_timeout_sec < 0.0 || input.tf_timeout_sec > 60.0) {
+        throw std::invalid_argument("input.tf_timeout_sec: expected a finite timeout in [0, 60] s");
+    }
     input.sync_max_delay_sec = p.get("input.sync_max_delay_sec", 0.05);
     input.sync_queue_size = p.integer("input.sync_queue_size", 20, 2, 1000);
     if (!std::isfinite(input.sync_max_delay_sec) || input.sync_max_delay_sec < 1e-9 ||
@@ -77,6 +99,7 @@ NodeConfig loadParameters(rclcpp::Node & node) {
     }
 
     auto & map = config.map;
+    config.integration_frame = p.frame("map.integration_frame", "odom");
     map.resolution = p.get("map.resolution", map.resolution);
     map.map_size_d = p.xyz("map.size", map.map_size_d);
     const auto heights = p.array("map.virtual_height_range", {map.virtual_ground_height, map.virtual_ceil_height});
@@ -111,6 +134,8 @@ NodeConfig loadParameters(rclcpp::Node & node) {
     map.p_free = p.get("map.probability.free", map.p_free);
 
     auto & viz = config.visualization;
+    viz.output_frame = p.frame("visualization.output_frame", "", true);
+    if (viz.output_frame.empty()) viz.output_frame = config.integration_frame;
     viz.enabled = p.get("visualization.enabled", true);
     viz.publish_unknown = p.get("visualization.publish_unknown", false);
     viz.rate_hz = p.get("visualization.rate_hz", 5.0);

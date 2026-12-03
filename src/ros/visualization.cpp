@@ -13,7 +13,7 @@ using sensor_msgs::msg::PointCloud2;
 using visualization_msgs::msg::Marker;
 
 Marker boxMarker(const Bounds & box, const std_msgs::msg::Header & header,
-    int id, float r, float g, float b, bool visible = true) {
+    const Eigen::Isometry3d & output_from_map, int id, float r, float g, float b, bool visible = true) {
     Marker marker;
     marker.header = header;
     marker.ns = "ly_sensing_bounds";
@@ -28,10 +28,14 @@ Marker boxMarker(const Bounds & box, const std_msgs::msg::Header & header,
     marker.color.a = 1.0F;
     if (!visible) return marker;
     const auto vertex = [&](int bits) {
+        const Vec3 xyz = output_from_map * Vec3{
+            bits & 1 ? box.max.x() : box.min.x(),
+            bits & 2 ? box.max.y() : box.min.y(),
+            bits & 4 ? box.max.z() : box.min.z()};
         geometry_msgs::msg::Point point;
-        point.x = bits & 1 ? box.max.x() : box.min.x();
-        point.y = bits & 2 ? box.max.y() : box.min.y();
-        point.z = bits & 4 ? box.max.z() : box.min.z();
+        point.x = xyz.x();
+        point.y = xyz.y();
+        point.z = xyz.z();
         return point;
     };
     for (int bits = 0; bits < 8; ++bits) {
@@ -74,10 +78,10 @@ Visualization::Visualization(rclcpp::Node & node, const NodeConfig & config)
     bounds_ = node.create_publisher<visualization_msgs::msg::MarkerArray>(config_.bounds_topic, qos);
 }
 
-void Visualization::publish(const LySensing & map, const Vec3 & lidar_position,
-    const std_msgs::msg::Header & header) {
+void Visualization::publish(const LySensing & map, const Vec3 & tracking_position,
+    const std_msgs::msg::Header & header, const Eigen::Isometry3d & output_from_map) {
     if (!bounds_) return;
-    Bounds display{lidar_position - config_.range / 2.0, lidar_position + config_.range / 2.0};
+    Bounds display{tracking_position - config_.range / 2.0, tracking_position + config_.range / 2.0};
     map.boundBoxByLocalMap(display.min, display.max);
     if ((display.min.array() >= display.max.array()).any()) return;
 
@@ -91,7 +95,10 @@ void Visualization::publish(const LySensing & map, const Vec3 & lidar_position,
         else map.boxSearch(display.min, display.max, type, cells);
         pcl::PointCloud<pcl::PointXYZ> points;
         points.reserve(cells.size());
-        for (const auto & center : cells) points.emplace_back(center.x(), center.y(), center.z());
+        for (const auto & center : cells) {
+            const Vec3 point = output_from_map * center;
+            points.emplace_back(point.x(), point.y(), point.z());
+        }
         clouds_[layer]->publish(cloudMessage(points, header));
     };
     publishLayer(Occupied, rog_map::OCCUPIED);
@@ -102,7 +109,13 @@ void Visualization::publish(const LySensing & map, const Vec3 & lidar_position,
 
     const auto * esdf = map.esdf();
     if (esdf && (connected(Esdf) || connected(EsdfNegative))) {
-        const auto slice = esdf->sampleSlice(display.min, display.max, lidar_position.z() + config_.esdf_slice_offset_z);
+        auto slice = esdf->sampleSlice(display.min, display.max, tracking_position.z() + config_.esdf_slice_offset_z);
+        for (auto & point : slice) {
+            const Vec3 xyz = output_from_map * Vec3{point.x, point.y, point.z};
+            point.x = xyz.x();
+            point.y = xyz.y();
+            point.z = xyz.z();
+        }
         if (connected(Esdf)) {
             // 与原版可视化强度编码一致；这是 RViz 色彩值而非查询 API。
             auto positive = slice;
@@ -118,13 +131,14 @@ void Visualization::publish(const LySensing & map, const Vec3 & lidar_position,
 
     if (bounds_->get_subscription_count() == 0) return;
     visualization_msgs::msg::MarkerArray markers;
-    markers.markers.push_back(boxMarker(display, header, 0, 0.64F, 0.3F, 0.92F));
-    markers.markers.push_back(boxMarker(map.mapBounds(), header, 1, 0.95F, 0.55F, 0.1F));
-    markers.markers.push_back(boxMarker(map.updateBounds(), header, 2, 0.2F, 0.85F, 0.4F));
+    markers.markers.push_back(boxMarker(display, header, output_from_map, 0, 0.64F, 0.3F, 0.92F));
+    markers.markers.push_back(boxMarker(map.mapBounds(), header, output_from_map, 1, 0.95F, 0.55F, 0.1F));
+    markers.markers.push_back(boxMarker(map.updateBounds(), header, output_from_map, 2, 0.2F, 0.85F, 0.4F));
     if (esdf) {
         Bounds box;
         esdf->getUpdatedBbox(box.min, box.max);
-        markers.markers.push_back(boxMarker(box, header, 3, 0.1F, 0.55F, 1.0F, esdf->hasUpdatedRegion()));
+        markers.markers.push_back(boxMarker(box, header, output_from_map, 3,
+            0.1F, 0.55F, 1.0F, esdf->hasUpdatedRegion()));
     }
     bounds_->publish(std::move(markers));
 }
