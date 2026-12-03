@@ -4,17 +4,33 @@
 
 ## 1. 构建与启动
 
-以下命令在**包含 `src/ly_sensing` 和 `ROG-Map` 的工作区根目录**执行。本包目标为 Ubuntu 22.04、ROS 2 Humble。需要本机已有 `colcon`、`rosdep`；如果尚未初始化 `rosdep`，首次需 `sudo rosdep init` 和 `rosdep update`。
+本包可独立克隆到任意 ROS 工作区的 `src/perception`，无需下载 planner 或完整 ly_sensing 工作区，也不需要相邻的 ROG-Map 源码。目标为 Ubuntu 22.04、ROS 2 Humble；需要已有 `colcon`、`rosdep` 及本包依赖。开发约束见 [AGENTS.md](AGENTS.md)。
+
+首次独立获取：
+
+```bash
+mkdir -p ~/perception_ws/src
+cd ~/perception_ws/src
+git clone https://github.com/yesHuang1037/perception.git
+cd ..
+```
+
+以下命令在包含 `src/perception` 的工作区根目录执行；完整工作区中也使用相同隔离目录。依赖缺失时按需使用 `rosdep install --from-paths src/perception --ignore-src --rosdistro humble -r -y`，先确认不会改变其他正在使用的包的共享依赖。
 
 ```bash
 source /opt/ros/humble/setup.bash
-rosdep install --from-paths src --ignore-src --rosdistro humble -r -y
-colcon build --base-paths src --packages-select ly_sensing
-source install/setup.bash
+CMAKE_BUILD_PARALLEL_LEVEL=2 colcon --log-base log/perception build \
+  --base-paths src/perception --packages-select ly_sensing \
+  --build-base build/perception --install-base install/perception \
+  --symlink-install --executor sequential \
+  --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+source install/perception/local_setup.bash
 ros2 launch ly_sensing ly_sensing.launch.py
 ```
 
-`--base-paths src` 限定包发现目录，不会编译旁边的 ROS 1 工程或示例。没有雷达也能启动；节点会报告正在等待的两个话题，不会在首次有效地图更新前发布空地图。新终端运行检查命令前也要加载 Humble 和本工作区的 `install/setup.bash`。
+`--base-paths src/perception` 只发现感知包，构建和安装不会覆盖 planner。当前 CMake 声明的两个测试文件尚未加入工作树，示例显式关闭测试，不代表测试已通过。没有雷达也能启动；节点会报告正在等待的两个话题，不会在首次有效地图更新前发布空地图。新终端检查前加载 Humble 和 `install/perception/local_setup.bash`。
+
+独立开发后在 perception 仓库内提交并推送 `origin/main`；完整工作区通过 submodule 固定引用某个已发布提交，验证后再在主仓库提交新版引用。两个远端需要依次推送，不会自动同步。完整命令见工作区的 [双仓库使用说明](https://github.com/guizipiaoxue/ly_sensing/blob/master/SUBMODULES.md)。
 
 ## 2. 接入现有雷达和里程计
 
@@ -38,9 +54,9 @@ ros2 launch ly_sensing ly_sensing.launch.py
 
 ```bash
 ros2 launch ly_sensing ly_sensing.launch.py \
-  input_config:="$(pwd)/src/ly_sensing/config/input.yaml" \
-  mapping_config:="$(pwd)/src/ly_sensing/config/mapping.yaml" \
-  visualization_config:="$(pwd)/src/ly_sensing/config/visualization.yaml"
+  input_config:="$(pwd)/src/perception/config/input.yaml" \
+  mapping_config:="$(pwd)/src/perception/config/mapping.yaml" \
+  visualization_config:="$(pwd)/src/perception/config/visualization.yaml"
 ```
 
 任何未指定的配置使用安装目录里的默认文件。参数在启动时读取，修改后重启节点。使用外部 `/clock` 时可设置 `use_sim_time:=true`；这不改变按输入消息时间戳配对的规则。
@@ -104,11 +120,13 @@ ros2 topic echo /ly_sensing/map/occ --field header
 - **RViz 看不到：** 先把 `Fixed Frame` 设为输出 `header.frame_id`（默认 `odom`），加入 `/ly_sensing/map/occ`、`/ly_sensing/map/inf_occ` 以及 `/ly_sensing/map/map_bound`。查看 ESDF 时用 `Intensity` 着色，并确保切片高度在 ESDF 更新盒内。
 - **障碍被误清空或整体偏移：** 核对点坐标所属帧、里程计的跟踪原点、到实际雷达的外参及输入时间戳。只改帧名或加大同步阈值解决不了错误外参或时钟偏差。
 
-运行合成数据和核心回归测试：
+补齐 CMake 声明的测试文件与依赖，并用上述隔离构建命令开启 `-DBUILD_TESTING=ON` 后，运行合成数据和核心回归测试：
 
 ```bash
-colcon test --base-paths src --packages-select ly_sensing
-colcon test-result --verbose
+colcon --log-base log/perception test \
+  --base-paths src/perception --packages-select ly_sensing \
+  --build-base build/perception --install-base install/perception
+colcon test-result --test-result-base build/perception --verbose
 ```
 
 本目录迁移基线为相邻 `ROG-Map/rog_map` 工作树（本地 `df59c21` 及当时已存在的本地改动）。保留了迁移文件中的上游声明，许可文本见 `licenses/`。原始 ROS 1 文件和示例不属于本包。
