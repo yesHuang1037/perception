@@ -1,0 +1,10 @@
+/**:
+  ros__parameters:
+    input:
+      # ~ 表示节点私有命名空间；默认节点启动后为 /ly_sensing/input/...
+      cloud_topic: "~/input/cloud"  # sensor_msgs/msg/PointCloud2，已经配准到 map_frame
+      odom_topic: "~/input/odom"    # nav_msgs/msg/Odometry，pose 必须表示雷达位姿
+      map_frame: "map"              # 两种输入的 header.frame_id 和所有输出使用同一个值
+      odom_child_frame: "lidar_link" # 必须匹配 Odometry.child_frame_id；不是外参标定，用于检查输入是否正确，如果相同才进入时间同步
+      sync_max_delay_sec: 0.05       # 点云、里程计消息时间戳允许的最大差值（秒）
+      sync_queue_size: 20           # 每路订阅和配对队列深度；太小可能错过有效配对

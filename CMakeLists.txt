@@ -1,0 +1,65 @@
+cmake_minimum_required(VERSION 3.16)
+project(ly_sensing LANGUAGES CXX)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+find_package(ament_cmake REQUIRED)
+find_package(Eigen3 REQUIRED)
+find_package(PCL REQUIRED COMPONENTS common)
+find_package(rclcpp REQUIRED)
+find_package(rcl_interfaces REQUIRED)
+find_package(builtin_interfaces REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
+find_package(message_filters REQUIRED)
+find_package(pcl_conversions REQUIRED)
+
+add_library(ly_sensing_core SHARED
+  src/core/config.cpp
+  src/core/counter_map.cpp
+  src/core/esdf_map.cpp
+  src/core/inf_map.cpp
+  src/core/ly_sensing.cpp
+  src/core/prob_map.cpp
+  src/core/raycaster.cpp
+  src/core/sliding_map.cpp
+)
+add_library(ly_sensing::core ALIAS ly_sensing_core)
+set_target_properties(ly_sensing_core PROPERTIES EXPORT_NAME core CXX_EXTENSIONS OFF)
+target_compile_features(ly_sensing_core PUBLIC cxx_std_17)
+target_compile_definitions(ly_sensing_core PUBLIC ORIGIN_AT_CORNER)
+target_include_directories(ly_sensing_core PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+target_link_libraries(ly_sensing_core PUBLIC Eigen3::Eigen pcl_common)
+
+add_executable(ly_sensing_node
+  src/ros/cloud_conversion.cpp
+  src/ros/node.cpp
+  src/ros/parameters.cpp
+  src/ros/visualization.cpp
+)
+set_target_properties(ly_sensing_node PROPERTIES CXX_EXTENSIONS OFF)
+ament_target_dependencies(ly_sensing_node
+  rclcpp rcl_interfaces builtin_interfaces std_msgs sensor_msgs nav_msgs geometry_msgs
+  visualization_msgs message_filters pcl_conversions
+)
+target_link_libraries(ly_sensing_node ly_sensing_core)
+
+install(TARGETS ly_sensing_core EXPORT export_ly_sensing
+  LIBRARY DESTINATION lib
+  ARCHIVE DESTINATION lib
+  RUNTIME DESTINATION bin
+)
+install(TARGETS ly_sensing_node RUNTIME DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY include/ DESTINATION include)
+install(DIRECTORY config launch licenses DESTINATION share/${PROJECT_NAME})
+install(FILES README.md DESTINATION share/${PROJECT_NAME})
+ament_export_targets(export_ly_sensing HAS_LIBRARY_TARGET)
+ament_package(CONFIG_EXTRAS cmake/core_dependencies.cmake)

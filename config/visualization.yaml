@@ -1,0 +1,17 @@
+/**:
+  ros__parameters:
+    visualization:
+      enabled: true
+      rate_hz: 5.0                        # 显示频率（Hz），不影响地图融合
+      range: [12.0, 12.0, 4.0]            # 雷达附近的显示盒 XYZ 全长（m），裁剪到地图范围
+      publish_unknown: false              # 开启未知输出；inf_unk 还要求 map.inflation.unknown_enabled
+      esdf_slice_offset_z: -0.5           # ESDF 显示切片相对雷达的高度偏移（m）
+      topics:                             # 默认通过 ~ 展开到 /ly_sensing/map/...
+        occ: "~/map/occ"
+        inf_occ: "~/map/inf_occ"
+        unk: "~/map/unk"
+        inf_unk: "~/map/inf_unk"
+        frontier: "~/map/frontier"
+        esdf: "~/map/esdf"
+        esdf_negative: "~/map/esdf/neg"
+        map_bound: "~/map/map_bound"
