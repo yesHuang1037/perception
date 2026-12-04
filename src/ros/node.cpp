@@ -1,5 +1,6 @@
 #include "cloud_conversion.hpp"
 #include "parameters.hpp"
+#include "terrain_cloud.hpp"
 #include "visualization.hpp"
 
 #include <builtin_interfaces/msg/time.hpp>
@@ -14,6 +15,7 @@
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
 
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -45,8 +47,17 @@ struct Snapshot {
 class SensingNode final : public rclcpp::Node {
 public:
     SensingNode()
-    : Node("ly_sensing"), config_(loadParameters(*this)), map_(config_.map), visualization_(*this, config_),
+    : Node("ly_sensing"), config_(loadParameters(*this)),
+      map_(config_.map, [clock = get_clock()]() -> std::optional<std::chrono::nanoseconds> {
+          const auto ns = clock->now().nanoseconds();
+          if (ns == 0 && clock->ros_time_is_active()) return std::nullopt;
+          return std::chrono::nanoseconds(ns);
+      }), visualization_(*this, config_),
       tf_buffer_(get_clock()), tf_listener_(tf_buffer_, this, true) {
+        if (config_.terrain) {
+            terrain_.emplace(*config_.terrain);
+            terrain_pub_ = create_publisher<Cloud>("~/terrain/grid", rclcpp::SensorDataQoS().keep_last(1));
+        }
         SyncPolicy policy(config_.input.sync_queue_size);
         policy.setMaxIntervalDuration(rclcpp::Duration::from_seconds(config_.input.sync_max_delay_sec));
         sync_ = std::make_unique<message_filters::Synchronizer<SyncPolicy>>(policy);
@@ -79,6 +90,10 @@ public:
         if (config_.visualization.enabled) {
             const auto period = rclcpp::Duration::from_seconds(1.0 / config_.visualization.rate_hz);
             timer_ = rclcpp::create_timer(this, get_clock(), period, [this]() { publishSnapshot(); });
+        }
+        if (config_.map.fading_en) {
+            fading_timer_ = rclcpp::create_timer(this, get_clock(),
+                rclcpp::Duration::from_seconds(0.1), [this]() { map_.expireObstacles(); });
         }
 
         RCLCPP_INFO(get_logger(), "Waiting for %s and %s (tracking='%s', lidar='%s', max delta %.3f s); "
@@ -158,7 +173,7 @@ private:
         visualization_.publish(map_, snapshot_->tracking_position, header, *output_from_map);
     }
 
-    // 两个回调和显示定时器都在默认互斥组内，不并发读写同一张地图。
+    // 输入回调、显示和 fading 定时器都在默认互斥组，不并发读写同一张地图。
     void onPair(const Cloud::ConstSharedPtr & cloud, const Odometry::ConstSharedPtr & odom) {
         PointCloud points;
         try {
@@ -184,6 +199,18 @@ private:
         if (!map_from_odom) return;
         // 位姿已在同步前验证。header 指明参考系，消息 pose 本身给出子帧变换。
         const Eigen::Isometry3d map_from_tracking = *map_from_odom * *trackingPose(*odom);
+        if (terrain_) {
+            std_msgs::msg::Header header;
+            header.frame_id = frame;
+            header.stamp = cloud->header.stamp;
+            try {
+                terrain_pub_->publish(terrainCloud(terrain_->analyze(points,
+                    map_from_tracking.translation()), header));
+            } catch (const std::invalid_argument & e) {
+                RCLCPP_WARN_THROTTLE(get_logger(), diagnostic_clock_, 5000,
+                    "Skipping terrain grid: %s", e.what());
+            }
+        }
         std::optional<Vec3> ray_origin;
         if (config_.map.raycasting_en) {
             const auto tracking_from_lidar = lookup(config_.input.odom_child_frame, config_.input.lidar_frame,
@@ -213,6 +240,8 @@ private:
     NodeConfig config_;
     LySensing map_;
     Visualization visualization_;
+    std::optional<TerrainAnalyzer> terrain_;
+    rclcpp::Publisher<Cloud>::SharedPtr terrain_pub_;
     tf2_ros::Buffer tf_buffer_;
     tf2_ros::TransformListener tf_listener_;  // 独立线程接收 TF，等待查询时不阻塞 TF 回调。
     rclcpp::Clock diagnostic_clock_{RCL_STEADY_TIME};
@@ -223,6 +252,7 @@ private:
     rclcpp::Subscription<Cloud>::SharedPtr cloud_sub_;
     rclcpp::Subscription<Odometry>::SharedPtr odom_sub_;
     rclcpp::TimerBase::SharedPtr timer_;
+    rclcpp::TimerBase::SharedPtr fading_timer_;
 };
 }  // namespace ly_sensing::ros
 

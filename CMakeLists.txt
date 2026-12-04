@@ -30,10 +30,12 @@ add_library(ly_sensing_core SHARED
   src/core/prob_map.cpp
   src/core/raycaster.cpp
   src/core/sliding_map.cpp
+  src/core/terrain.cpp
 )
 add_library(ly_sensing::core ALIAS ly_sensing_core)
 set_target_properties(ly_sensing_core PROPERTIES EXPORT_NAME core CXX_EXTENSIONS OFF)
 target_compile_features(ly_sensing_core PUBLIC cxx_std_17)
+target_compile_options(ly_sensing_core PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(ly_sensing_core PUBLIC ORIGIN_AT_CORNER)
 target_include_directories(ly_sensing_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -45,9 +47,11 @@ add_executable(ly_sensing_node
   src/ros/cloud_conversion.cpp
   src/ros/node.cpp
   src/ros/parameters.cpp
+  src/ros/terrain_cloud.cpp
   src/ros/visualization.cpp
 )
 set_target_properties(ly_sensing_node PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_options(ly_sensing_node PRIVATE -Wall -Wextra -Wpedantic)
 ament_target_dependencies(ly_sensing_node
   rclcpp rcl_interfaces builtin_interfaces std_msgs sensor_msgs nav_msgs geometry_msgs
   visualization_msgs message_filters pcl_conversions tf2 tf2_ros
@@ -72,7 +76,19 @@ if(BUILD_TESTING)
   if(TARGET test_map_update)
     target_link_libraries(test_map_update ly_sensing_core)
   endif()
+  ament_add_gtest(test_map_fading test/test_map_fading.cpp)
+  if(TARGET test_map_fading)
+    target_compile_options(test_map_fading PRIVATE -Wall -Wextra -Wpedantic)
+    target_link_libraries(test_map_fading ly_sensing_core)
+  endif()
+  ament_add_gtest(test_terrain test/test_terrain.cpp)
+  if(TARGET test_terrain)
+    target_compile_options(test_terrain PRIVATE -Wall -Wextra -Wpedantic)
+    target_link_libraries(test_terrain ly_sensing_core)
+  endif()
   add_launch_test(test/test_tf_pipeline.py TIMEOUT 60)
+  add_launch_test(test/test_fading_pipeline.py TIMEOUT 45)
+  add_launch_test(test/test_terrain_pipeline.py TIMEOUT 45)
 endif()
 
 ament_package(CONFIG_EXTRAS cmake/core_dependencies.cmake)

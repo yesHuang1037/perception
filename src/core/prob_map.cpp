@@ -22,6 +22,9 @@
 */
 
 #include <ly_sensing/rog_map/prob_map.h>
+#include <algorithm>
+#include <cmath>
+#include <iterator>
 #include <limits>
 using namespace rog_map;
 
@@ -68,6 +71,10 @@ void ProbMap::initProbMap() {
     raycast_data_.operation_cnt.resize(map_size, 0);
     raycast_data_.hit_cnt.resize(map_size, 0);
 
+    if (cfg_.fading_en) {
+        fading_timeout_ns_ = std::max(1.0L,
+            std::round(static_cast<long double>(cfg_.fading_timeout_sec) * 1e9L));
+    }
     resetLocalMap();
 
     cout << GREEN << " -- [ProbMap] Init successfully -- ." << RESET << endl;
@@ -358,7 +365,10 @@ UpdateResult ProbMap::updateProbMap(const PointCloud& cloud, const Vec3f& tracki
                         missPointUpdate(point, getHashIndexFromPos(point), 999);
                 }
     }
-    if (esdf_map_) esdf_map_->updateESDF3D(tracking_position);
+    if (esdf_map_) {
+        esdf_map_->updateESDF3D(tracking_position);
+        if (cfg_.fading_en) esdf_tracking_position_ = tracking_position;
+    }
     inf_map_->getInflationNumAndTime(time_consuming_[6], time_consuming_[3]);
     time_consuming_[0] = tc.stop();
     return UpdateResult::Committed;
@@ -486,7 +496,54 @@ void ProbMap::boundBoxByLocalMap(Vec3f& box_min, Vec3f& box_max) const {
     box_min.z() = std::max(box_min.z(), cfg_.virtual_ground_height);
 }
 
+void ProbMap::sampleFadingClock() {
+    const auto sample = fading_clock_ ? fading_clock_() :
+        std::optional{std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())};
+    if (sample && fading_last_sample_ && *sample > *fading_last_sample_) {
+        fading_elapsed_ns_ += static_cast<long double>(sample->count()) -
+            static_cast<long double>(fading_last_sample_->count());
+    }
+    // 回拨或时钟恢复后从新采样点继续计时，不撤销已经累计的年龄。
+    fading_last_sample_ = sample;
+}
+
+void ProbMap::refreshFading(int hash_id) {
+    const auto deadline = fading_elapsed_ns_ + fading_timeout_ns_;
+    const auto existing = fading_entries_.find(hash_id);
+    if (existing != fading_entries_.end()) {
+        existing->second->deadline_ns = deadline;
+        fading_queue_.splice(fading_queue_.end(), fading_queue_, existing->second);
+    } else {
+        fading_queue_.push_back({hash_id, deadline});
+        fading_entries_.emplace(hash_id, std::prev(fading_queue_.end()));
+    }
+}
+
+void ProbMap::forgetFading(int hash_id) {
+    const auto existing = fading_entries_.find(hash_id);
+    if (existing == fading_entries_.end()) return;
+    fading_queue_.erase(existing->second);
+    fading_entries_.erase(existing);
+}
+
+std::size_t ProbMap::expireObstacles() {
+    if (!cfg_.fading_en) return 0;
+    sampleFadingClock();
+    std::size_t expired = 0;
+    while (!fading_queue_.empty() && fading_queue_.front().deadline_ns <= fading_elapsed_ns_) {
+        const int hash_id = fading_queue_.front().hash_id;
+        resetCell(hash_id);
+        ++expired;
+    }
+    if (expired != 0 && esdf_map_ && esdf_map_->hasUpdatedRegion() && esdf_tracking_position_) {
+        esdf_map_->updateESDF3D(*esdf_tracking_position_);
+    }
+    return expired;
+}
+
 void ProbMap::resetCell(const int& hash_id) {
+    if (cfg_.fading_en) forgetFading(hash_id);
     float& ret = occupancy_buffer_[hash_id];
     if (isOccupied(ret)) {
         /// if current state is occupied
@@ -525,6 +582,7 @@ void ProbMap::probabilisticMapFromCache() {
     //                                                 -6));
     //    float ret = occupancy_buffer_[addr];
     //    std::cout << "ret: " << ret << std::endl;
+    if (cfg_.fading_en) sampleFadingClock();
     while (!raycast_data_.update_cache_id_g.empty()) {
         Vec3f pos;
         Vec3i id_g = raycast_data_.update_cache_id_g.front();
@@ -535,6 +593,11 @@ void ProbMap::probabilisticMapFromCache() {
         globalIndexToPos(id_g, pos);
         if (raycast_data_.hit_cnt[hash_id] > 0) {
             hitPointUpdate(pos, hash_id, raycast_data_.hit_cnt[hash_id]);
+            if (cfg_.fading_en && isOccupied(occupancy_buffer_[hash_id]) &&
+                id_g.z() > sc_.virtual_ground_height_id_g &&
+                id_g.z() < sc_.virtual_ceil_height_id_g) {
+                refreshFading(hash_id);
+            }
         }
         else {
             missPointUpdate(pos, hash_id,
@@ -620,6 +683,7 @@ void ProbMap::missPointUpdate(const Vec3f& pos, const int& hash_id, const int& h
     else {
         to_type = GridType::UNKNOWN;
     }
+    if (cfg_.fading_en && from_type == OCCUPIED && to_type != OCCUPIED) forgetFading(hash_id);
     // Catch the jump edge
     if (from_type != to_type) {
         Vec3f center_pos;
@@ -842,6 +906,9 @@ void ProbMap::resetLocalMap() {
     std::cout << RED << " -- [Prob-Map] Clear all local map." << RESET << std::endl;
     // Clear local map
     map_empty_ = true;
+    fading_entries_.clear();
+    fading_queue_.clear();
+    esdf_tracking_position_.reset();
     std::fill(occupancy_buffer_.begin(), occupancy_buffer_.end(), 0);
     while (!raycast_data_.update_cache_id_g.empty()) {
         raycast_data_.update_cache_id_g.pop();

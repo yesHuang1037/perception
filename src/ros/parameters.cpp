@@ -126,12 +126,30 @@ NodeConfig loadParameters(rclcpp::Node & node) {
     const auto ray_range = p.array("map.raycasting.range", {map.raycast_range_min, map.raycast_range_max});
     map.raycast_range_min = ray_range[0];
     map.raycast_range_max = ray_range[1];
+    map.fading_en = p.get("map.fading.enabled", map.fading_en);
+    map.fading_timeout_sec = p.get("map.fading.timeout_sec", map.fading_timeout_sec);
     map.p_hit = p.get("map.probability.hit", map.p_hit);
     map.p_miss = p.get("map.probability.miss", map.p_miss);
     map.p_min = p.get("map.probability.min", map.p_min);
     map.p_max = p.get("map.probability.max", map.p_max);
     map.p_occ = p.get("map.probability.occupied", map.p_occ);
     map.p_free = p.get("map.probability.free", map.p_free);
+
+    const bool terrain_enabled = p.get("map.terrain.enabled", false);
+    TerrainConfig terrain;
+    const auto size_xy = p.array("map.terrain.size_xy", {terrain.size_x_m, terrain.size_y_m});
+    terrain.size_x_m = size_xy[0];
+    terrain.size_y_m = size_xy[1];
+    terrain.resolution_m = p.get("map.terrain.resolution_m", terrain.resolution_m);
+    terrain.tracking_height_m = p.get("map.terrain.tracking_height_m", terrain.tracking_height_m);
+    terrain.cluster_band_m = p.get("map.terrain.cluster_band_m", terrain.cluster_band_m);
+    terrain.fit_tolerance_m = p.get("map.terrain.fit_tolerance_m", terrain.fit_tolerance_m);
+    terrain.seed_radius_m = p.get("map.terrain.seed_radius_m", terrain.seed_radius_m);
+    terrain.seed_tolerance_m = p.get("map.terrain.seed_tolerance_m", terrain.seed_tolerance_m);
+    terrain.max_connection_height_m = p.get("map.terrain.max_connection_height_m",
+        terrain.max_connection_height_m);
+    terrain.min_step_height_m = p.get("map.terrain.min_step_height_m", terrain.min_step_height_m);
+    if (terrain_enabled) config.terrain = terrain;
 
     auto & viz = config.visualization;
     viz.output_frame = p.frame("visualization.output_frame", "", true);

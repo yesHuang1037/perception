@@ -18,6 +18,20 @@
         batch_size: 1                 # 累积 N 对消息后提交；同批同一格有命中时只用命中
         update_box: [18.0, 18.0, 4.0] # 雷达附近射线更新盒 XYZ 全长（m）
         range: [0.3, 8.0]            # [沿射线清空起始距离, 最大射线长度]（m）
+      fading:
+        enabled: false               # 开启后，将窗口内长时间未重新命中的障碍恢复为未知
+        timeout_sec: 5.0              # 自最后一次命中提交起计时（s）
+      terrain:
+        enabled: false               # 单帧局部 2.5D 地形，不影响三维概率图
+        size_xy: [6.0, 6.0]          # 随跟踪位置移动的分析区 XY 全长（m）
+        resolution_m: 0.20           # XY 地形格边长（m）
+        tracking_height_m: -1.0      # 开启前填跟踪帧原点的实际离地高度（m）
+        cluster_band_m: 0.04         # 单格地面候选高度簇的最大张幅（m）
+        fit_tolerance_m: 0.04        # 平面拟合允许的竖直残差（m）
+        seed_radius_m: 0.75           # 近车地面种子的搜索半径（m）
+        seed_tolerance_m: 0.15        # 种子相对预期地面高度的容差（m）
+        max_connection_height_m: 0.35 # 两格能沿共享边界连通的最大高差（m）
+        min_step_height_m: 0.08       # 有效边界被记录为台阶的最小高差（m）
       probability:                    # 概率无量纲；内部用 log-odds
         hit: 0.70                      # 单次命中证据，> 0.5
         miss: 0.40                     # 单次射线穿过证据，< 0.5

@@ -2,7 +2,9 @@
 
 namespace ly_sensing {
 
-LySensing::LySensing(MapConfig config) {
+LySensing::LySensing(MapConfig config) : LySensing(std::move(config), {}) {}
+
+LySensing::LySensing(MapConfig config, FadingClock clock) : ProbMap(std::move(clock)) {
     config.validateAndDerive();
     cfg_ = std::move(config);
     initProbMap();
