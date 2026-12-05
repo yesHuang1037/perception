@@ -24,9 +24,15 @@
 
 #pragma once
 
+#include <chrono>
+#include <cstddef>
+#include <functional>
+#include <list>
 #include <mutex>
 #include <optional>
 #include <queue>
+#include <unordered_map>
+#include <utility>
 #include <ly_sensing/rog_map/inf_map.h>
 #include <ly_sensing/rog_map/free_cnt_map.h>
 #include <ly_sensing/rog_map/esdf_map.h>
@@ -44,6 +50,9 @@ namespace rog_map {
     public:
         EIGEN_MAKE_ALIGNED_OPERATOR_NEW
         typedef std::shared_ptr<ProbMap> Ptr;
+
+        /// 节点或调用方时钟；未就绪时返回 nullopt。空函数使用 steady_clock。
+        using FadingClock = std::function<std::optional<std::chrono::nanoseconds>()>;
 
         ProbMap() = default;
         ~ProbMap() = default;
@@ -108,7 +117,12 @@ namespace rog_map {
         /// 用地图系点云和雷达位姿更新概率图；返回拒绝、待提交、仅滑动或已提交。
         UpdateResult updateProbMap(const PointCloud &cloud, const Pose &pose);
 
+        /// 将过期占据体素恢复为未知，返回处理数量；须与更新及查询串行调用。
+        std::size_t expireObstacles();
+
     protected:
+        explicit ProbMap(FadingClock clock) : fading_clock_(std::move(clock)) {}
+
         /// 点云、跟踪位置与可选的射线原点均在地图系（m）。无原点时不做近场初始化。
         UpdateResult updateProbMap(const PointCloud &cloud, const Vec3f &tracking_position,
                                    const std::optional<Vec3f> &ray_origin);
@@ -178,5 +192,24 @@ namespace rog_map {
         void updateLocalBox(const Vec3f &ray_origin);
 
         void resetLocalMap() override;
+
+    private:
+        // 固定超时 + 单调累计时长：续期只需把条目移到队尾，槽位索引支持立即删除。
+        struct FadingEntry {
+            int hash_id;
+            long double deadline_ns;
+        };
+        using FadingQueue = std::list<FadingEntry>;
+        FadingClock fading_clock_;
+        std::optional<std::chrono::nanoseconds> fading_last_sample_;
+        long double fading_elapsed_ns_{0};
+        long double fading_timeout_ns_{0};
+        FadingQueue fading_queue_;
+        std::unordered_map<int, FadingQueue::iterator> fading_entries_;
+        std::optional<Vec3f> esdf_tracking_position_;
+
+        void sampleFadingClock();
+        void refreshFading(int hash_id);
+        void forgetFading(int hash_id);
     };
 }

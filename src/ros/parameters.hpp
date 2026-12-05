@@ -1,9 +1,11 @@
 #pragma once
 
 #include <ly_sensing/ly_sensing.hpp>
+#include <ly_sensing/terrain.hpp>
 #include <rclcpp/node.hpp>
 
 #include <array>
+#include <optional>
 #include <string>
 
 namespace ly_sensing::ros {
@@ -28,6 +30,7 @@ struct VisualizationConfig {
 struct NodeConfig {
     InputConfig input;
     MapConfig map;
+    std::optional<TerrainConfig> terrain;
     std::string integration_frame;
     VisualizationConfig visualization;
 };

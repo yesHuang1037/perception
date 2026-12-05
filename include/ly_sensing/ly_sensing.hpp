@@ -21,6 +21,9 @@ public:
     /// 输入地图配置；校验失败时抛出 std::invalid_argument，不分配地图。
     explicit LySensing(MapConfig config = {});
 
+    /// 注入 fading 时钟；不改变点云或位姿的时间语义。
+    LySensing(MapConfig config, FadingClock clock);
+
     /// cloud 已处于地图系；lidar_pose.first 是同帧雷达原点（m）。返回本次更新结果。
     UpdateResult updateMap(const PointCloud & cloud, const Pose & lidar_pose);
 

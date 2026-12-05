@@ -60,6 +60,10 @@ struct Config {
     double sqr_raycast_range_min{}, sqr_raycast_range_max{};
     float l_hit{}, l_miss{}, l_min{}, l_max{}, l_occ{}, l_free{};
     std::vector<Vec3i> spherical_neighbor, unk_spherical_neighbor;
+
+    // 输入配置；保留已有聚合字段的顺序。
+    bool fading_en{false};
+    double fading_timeout_sec{5.0};
 };
 
 }  // namespace rog_map

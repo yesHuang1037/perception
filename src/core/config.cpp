@@ -86,6 +86,7 @@ void Config::validateAndDerive() {
     require(point_filt_num >= 1, "map.filter.point_stride", "must be >= 1");
     require(std::isfinite(intensity_thresh), "map.filter.intensity_min", "must be finite");
     require(batch_update_size >= 1, "map.raycasting.batch_size", "must be >= 1");
+    require(positive(fading_timeout_sec), "map.fading.timeout_sec", "must be finite and positive");
     require(size(local_update_box_d), "map.raycasting.update_box", "must contain three positive sizes");
     require(std::isfinite(raycast_range_min) && raycast_range_min >= 0.0 &&
         positive(raycast_range_max) && raycast_range_min < raycast_range_max &&
