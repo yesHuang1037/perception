@@ -53,7 +53,9 @@ namespace rog_map {
         half_local_update_box_i_ /= 2;
 
         resetLocalMap();
-        std::cout << GREEN << " -- [ESDFMap] Init successfully -- ." << RESET << std::endl;
+        if (routine_output_enabled_) {
+            std::cout << GREEN << " -- [ESDFMap] Init successfully -- ." << RESET << std::endl;
+        }
         printMapInformation();
     }
 
@@ -70,7 +72,9 @@ namespace rog_map {
 
     void ESDFMap::resetLocalMap() {
         has_updated_region_ = false;
-        std::cout << RED << " -- [ESDFMap] Clear all local map." << RESET << std::endl;
+        if (routine_output_enabled_) {
+            std::cout << RED << " -- [ESDFMap] Clear all local map." << RESET << std::endl;
+        }
         std::fill(md_.unknown_cnt.begin(), md_.unknown_cnt.end(), md_.sub_grid_num);
         std::fill(md_.occupied_cnt.begin(), md_.occupied_cnt.end(), 0);
     }
@@ -252,7 +256,7 @@ namespace rog_map {
 
         has_updated_region_ = true;
         double dt = up_t.stop();
-        if(dt > 0.1) {
+        if (routine_output_enabled_ && dt > 0.1) {
             std::cout << "updateESDF3D time: " << dt << std::endl;
         }
 #ifdef ESDF_MAP_DEBUG
@@ -260,7 +264,9 @@ namespace rog_map {
         static double t = 0.0;
         t += up_t.stop();
         cnt++;
-        std::cout << "Average time per point: " << t / cnt / sc_.map_vox_num * 1e6 << "us" << std::endl;
+        if (routine_output_enabled_) {
+            std::cout << "Average time per point: " << t / cnt / sc_.map_vox_num * 1e6 << "us" << std::endl;
+        }
 #endif
     }
 

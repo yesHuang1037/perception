@@ -64,6 +64,8 @@ struct Config {
     // 输入配置；保留已有聚合字段的顺序。
     bool fading_en{false};
     double fading_timeout_sec{5.0};
+    // 实例级常规输出开关，不影响错误检查和算法；原入口默认保持输出。
+    bool routine_output_enabled{true};
 };
 
 }  // namespace rog_map

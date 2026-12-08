@@ -7,7 +7,9 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(Eigen3 REQUIRED)
-find_package(PCL REQUIRED COMPONENTS common)
+find_package(PCL REQUIRED COMPONENTS common io kdtree)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc)
+find_package(yaml-cpp REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rcl_interfaces REQUIRED)
 find_package(builtin_interfaces REQUIRED)
@@ -43,6 +45,23 @@ target_include_directories(ly_sensing_core PUBLIC
 )
 target_link_libraries(ly_sensing_core PUBLIC Eigen3::Eigen pcl_common)
 
+add_library(ly_sensing_dynamic SHARED src/core/dynamic_obstacles.cpp)
+add_library(ly_sensing::dynamic ALIAS ly_sensing_dynamic)
+set_target_properties(ly_sensing_dynamic PROPERTIES EXPORT_NAME dynamic CXX_EXTENSIONS OFF)
+target_compile_options(ly_sensing_dynamic PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(ly_sensing_dynamic PRIVATE ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(ly_sensing_dynamic PUBLIC ly_sensing_core
+  PRIVATE pcl_kdtree opencv_core opencv_imgproc)
+
+add_executable(dynamic_obstacles_node
+  src/ros/dynamic_obstacles_node.cpp src/ros/cloud_conversion.cpp src/ros/parameters.cpp)
+set_target_properties(dynamic_obstacles_node PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_options(dynamic_obstacles_node PRIVATE -Wall -Wextra -Wpedantic)
+ament_target_dependencies(dynamic_obstacles_node
+  rclcpp rcl_interfaces builtin_interfaces std_msgs sensor_msgs nav_msgs
+  message_filters pcl_conversions)
+target_link_libraries(dynamic_obstacles_node ly_sensing_dynamic pcl_io yaml-cpp)
+
 add_executable(ly_sensing_node
   src/ros/cloud_conversion.cpp
   src/ros/node.cpp
@@ -58,14 +77,14 @@ ament_target_dependencies(ly_sensing_node
 )
 target_link_libraries(ly_sensing_node ly_sensing_core)
 
-install(TARGETS ly_sensing_core EXPORT export_ly_sensing
+install(TARGETS ly_sensing_core ly_sensing_dynamic EXPORT export_ly_sensing
   LIBRARY DESTINATION lib
   ARCHIVE DESTINATION lib
   RUNTIME DESTINATION bin
 )
-install(TARGETS ly_sensing_node RUNTIME DESTINATION lib/${PROJECT_NAME})
+install(TARGETS ly_sensing_node dynamic_obstacles_node RUNTIME DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include)
-install(DIRECTORY config launch licenses DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY config launch licenses docs DESTINATION share/${PROJECT_NAME})
 install(FILES README.md DESTINATION share/${PROJECT_NAME})
 ament_export_targets(export_ly_sensing HAS_LIBRARY_TARGET)
 
@@ -94,6 +113,14 @@ if(BUILD_TESTING)
       rclcpp std_msgs sensor_msgs geometry_msgs visualization_msgs pcl_conversions)
     target_link_libraries(test_visualization ly_sensing_core)
   endif()
+  ament_add_gtest(test_dynamic_obstacles test/test_dynamic_obstacles.cpp)
+  if(TARGET test_dynamic_obstacles)
+    target_compile_options(test_dynamic_obstacles PRIVATE -Wall -Wextra -Wpedantic)
+    target_link_libraries(test_dynamic_obstacles ly_sensing_dynamic)
+  endif()
+  add_launch_test(test/test_dynamic_pipeline.py TIMEOUT 90)
+  add_launch_test(test/test_dynamic_defaults.py TIMEOUT 45)
+  add_launch_test(test/test_dynamic_config.py TIMEOUT 45)
   add_launch_test(test/test_tf_pipeline.py TIMEOUT 60)
   add_launch_test(test/test_fading_pipeline.py TIMEOUT 45)
   add_launch_test(test/test_terrain_pipeline.py TIMEOUT 45)

@@ -49,7 +49,8 @@ namespace rog_map {
                    const double &resolution,
                    const bool &map_sliding_en,
                    const double &sliding_thresh,
-                   const Vec3f &fix_map_origin);
+                   const Vec3f &fix_map_origin,
+                   bool routine_output_enabled = true);
 
         SlidingMap() = default;
         virtual ~SlidingMap() = default;
@@ -59,6 +60,9 @@ namespace rog_map {
                   const bool &map_sliding_en,
                   const double &sliding_thresh,
                   const Vec3f &fix_map_origin);
+
+        /// 在初始化前设置，仅控制本实例的常规初始化/清图输出。
+        void setRoutineOutputEnabled(bool enabled) { routine_output_enabled_ = enabled; }
 
         void printMapInformation();
 
@@ -70,6 +74,7 @@ namespace rog_map {
         bool insideLocalMap(const Vec3i &id_g) const;
 
     protected:
+        bool routine_output_enabled_{true};
         struct SlidingConfig {
             double resolution{0.0};
             double resolution_inv{0.0};

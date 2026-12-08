@@ -51,4 +51,25 @@ Bounds LySensing::updateBounds() const {
     return {raycast_data_.cache_box_min, raycast_data_.cache_box_max};
 }
 
+PointCloud LySensing::occupiedCenters() const {
+    PointCloud points;
+    if (map_empty_) return points;
+    for (int x = local_map_bound_min_i_.x(); x <= local_map_bound_max_i_.x(); ++x)
+        for (int y = local_map_bound_min_i_.y(); y <= local_map_bound_max_i_.y(); ++y)
+            for (int z = local_map_bound_min_i_.z(); z <= local_map_bound_max_i_.z(); ++z) {
+                if (z <= sc_.virtual_ground_height_id_g || z >= sc_.virtual_ceil_height_id_g)
+                    continue;
+                const rog_map::Vec3i index{x, y, z};
+                if (getGridType(index) != rog_map::OCCUPIED) continue;
+                Vec3 center;
+                globalIndexToPos(index, center);
+                rog_map::PclPoint point{};
+                point.x = center.x();
+                point.y = center.y();
+                point.z = center.z();
+                points.push_back(point);
+            }
+    return points;
+}
+
 }  // namespace ly_sensing

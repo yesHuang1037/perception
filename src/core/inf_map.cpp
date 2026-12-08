@@ -63,6 +63,7 @@ namespace rog_map {
     }
 
     InfMap::InfMap(const rog_map::Config &cfg) : cfg_{cfg} {
+        setRoutineOutputEnabled(cfg.routine_output_enabled);
         int max_step = cfg_.inflation_step;
         if (cfg_.unk_inflation_en) {
             max_step = std::max(max_step, cfg_.unk_inflation_step);
@@ -95,7 +96,9 @@ namespace rog_map {
         }
 
         resetLocalMap();
-        std::cout << GREEN << " -- [InfMap] Init successfully -- ." << RESET << std::endl;
+        if (routine_output_enabled_) {
+            std::cout << GREEN << " -- [InfMap] Init successfully -- ." << RESET << std::endl;
+        }
         printMapInformation();
     }
 
@@ -166,7 +169,9 @@ namespace rog_map {
 
 
     void InfMap::resetLocalMap() {
-        std::cout << RED << " -- [Inf-Map] Clear all local map." << RESET << std::endl;
+        if (routine_output_enabled_) {
+            std::cout << RED << " -- [Inf-Map] Clear all local map." << RESET << std::endl;
+        }
         std::fill(md_.unknown_cnt.begin(), md_.unknown_cnt.end(), md_.sub_grid_num);
         std::fill(md_.occupied_cnt.begin(), md_.occupied_cnt.end(), 0);
         std::fill(imd_.occ_inflate_cnt.begin(), imd_.occ_inflate_cnt.end(), 0);

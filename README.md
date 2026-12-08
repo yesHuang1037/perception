@@ -1,6 +1,6 @@
 # ly_sensing：激光雷达局部三维感知
 
-`ly_sensing` 从 ROG-Map 的 ROS 1 核心迁移而来。它接收**已配准的激光雷达点云**与**跟踪参考帧的里程计位姿**，维护局部三维占据图和障碍物膨胀图，可选输出 frontier、ESDF 和局部 2.5D 地形。ROS 节点使用上游 TF 转换输入和输出，但不发布 TF 或里程计，不做点云配准、去畸变、二维占据投影、导航规划或先验图加载。
+`ly_sensing` 从 ROG-Map 的 ROS 1 核心迁移而来。它接收**已配准的激光雷达点云**与**跟踪参考帧的里程计位姿**，维护局部三维占据图和障碍物膨胀图，可选输出 frontier、ESDF 和局部 2.5D 地形。ROS 节点使用上游 TF 转换输入和输出，但不发布 TF 或里程计，不做点云配准、去畸变或导航规划。原三维入口不加载先验；新增的显式动态入口在包内加载全局 PCD，输出三维先验差分与二维增量占据图，详见 [动态障碍方案与实施记录](docs/dynamic_obstacles.md)。
 
 ## 1. 构建与启动
 
@@ -32,10 +32,67 @@ ros2 launch ly_sensing ly_sensing.launch.py
 
 独立开发后在 perception 仓库内提交并推送 `origin/main`；完整工作区通过 submodule 固定引用某个已发布提交，验证后再在主仓库提交新版引用。两个远端需要依次推送，不会自动同步。完整命令见工作区的 [双仓库使用说明](https://github.com/guizipiaoxue/ly_sensing/blob/master/SUBMODULES.md)。
 
+### 动态障碍显式入口
+
+先在 `config/dynamic_obstacles.yaml` 或其外部副本中填写 `dynamic.prior_pcd` 全局 PCD
+绝对路径、`z_min_offset_m` 和 `z_max_offset_m`。两个高度偏移默认 `.nan`，未配置会以
+ERROR 停止启动；它们是相对 IMU 全局 Z 的 map-Z 偏移，允许负数，不是离地高度。
+
+```bash
+ros2 launch ly_sensing dynamic_obstacles.launch.py dynamic_config:=/absolute/path/to/dynamic.yaml
+```
+
+仅通过文件配置路径和高度；launch 不再提供 `prior_pcd`、`z_min_offset`、`z_max_offset` 参数。
+加载 input → mapping → visualization → dynamic 四份参数文件，均可用对应的
+`*_config` 参数替换。动态文件只保存新增参数，不重复覆盖建图与可视化参数。
+输入为定位输出的 map 系完整配准云、map 系 IMU 三维里程计和可信定位状态。
+处理顺序为原 ROG-Map → 原始占据空间降噪 → 全局先验差分 → 随 IMU 高度移动的高度带 →
+二维投影与一次 3×3 方形核闭运算（先膨胀后腐蚀，再并回原障碍种子）。
+
+建图继承 mapping 的 5 cm、抽样步长 **2**、逐帧批次 **1** 和 fading **5 秒**；本入口不暗中调参。
+二维 XY 全长读取 `visualization.range` 的 XY，默认 6×6 m、5 cm、120×120；Z 分量不控制高度带。
+二维图每轮重建，无额外二维历史。`difference_distance_m` 默认 0.10 m，稳定体素中心到最近
+先验点距离严格大于该阈值才作为新增障碍，包括新增后静止的物体。
+
+默认仅创建 `~/dynamic/grid` 业务发布器。`dynamic.publish_debug_topics: true` 还会创建
+`~/dynamic/structured_cloud`、`~/dynamic/obstacle_cloud` 和 `~/dynamic/status`；开关只读，修改后重启。
+调试关闭时跳过点云转换和状态序列化，但仍订阅 `dynamic.state_topic`，用于可信度和版本门控。
+所有动态输出为 Reliable / Volatile / Keep Last 1，原三维入口不受开关影响。
+
+| 输出话题 | 显示内容与具体作用 |
+|---|---|
+| `~/dynamic/grid` | 二维新增障碍增量图：`100` 为新增障碍及闭运算补出的障碍，`0` 为本帧回波支持的先验匹配格，`-1` 为未知。用于观察所选高度带内新增障碍的 XY 分布；RViz 使用 Map 显示。 |
+| `~/dynamic/structured_cloud` | 原始占据层经过 26 邻域小簇过滤后的体素中心，包含静态结构和新增障碍。用于检查建图及空间降噪效果；RViz 使用 PointCloud2 显示。 |
+| `~/dynamic/obstacle_cloud` | 稳定体素中心中，到先验最近点距离超过阈值的三维点。用于检查新增障碍差分结果，包括新增后静止的物体；RViz 使用 PointCloud2 显示。 |
+| `~/dynamic/status` | 文本状态：结果有效性、最近结果时间、处理代次和内部状态原因。用于判断暂停、恢复及结果新鲜度；通过 `ros2 topic echo` 查看，不显示几何内容。 |
+
+两份调试点云都保留局部地图的全高度，尚未执行二维高度带筛选或形态学处理，
+因此高处差分点可能出现在障碍云中而不出现在二维图中。
+二维图每轮从全未知重建；只有当前回波支持的稳定先验匹配格才置 `0`，
+不会把射线路径或未检出障碍的所有区域自动填成 free，也不累计二维 free 历史。
+`~/dynamic/grid` 是增量层，不能代替静态 `/map`；`0` 只表示当前回波支持的先验匹配，
+未知为 `-1`，新增/形态学障碍为 `100`。原入口和地形实现、测试保留，地形默认关闭。
+
+动态入口只展示本功能的输入／门控、先验、差分、投影和发布配置，青色模块标题、绿色初始化通过。
+初始化完成和首帧发布分别只提示一次。
+通过实例级开关关闭 ROG-Map 的常规配置、初始化和清图打印，原三维入口保持现状。
+不再输出动态 WARN；点云／位姿断流、版本或时钟变化仍按原规则保护和清历史，终端保持静默。
+首次定位初始化静默等待；明确 LOST，或曾获得可信定位后失信、缺地图、状态断流时输出 ERROR。
+必要参数、先验、状态解析、关键输入校验和算法失败保留 ERROR，每类错误在一次异常周期内只报一次。
+仅此前出现 ERROR 且新栅格实际成功发布后输出一次绿色恢复信息，包含错误、代次及结果时间；
+正常连续帧和仅发生静默事件后的恢复不打印日志，不新增配对／出图停滞告警或超时参数。
+三路接收超时默认各 1 秒（单调墙钟），不同于 50 ms 配对间隔和 5 秒建图 fading。
+失效停止发图、清在线历史，不伪造新鲜空图。调试关闭时消费者必须检查图时间戳；
+需要显式 valid/generation 通知时开启调试输出。ROS 自身 `/rosout`、参数事件和服务保留。
+
+沿用 IMU 统一射线起点的近似，未修正真实雷达偏移和扫描内逐点原点。
+完整新增参数、输入/输出、状态原因、恢复条件、限制及验证记录见
+[docs/dynamic_obstacles.md](docs/dynamic_obstacles.md)。
+
 ## 2. 接入现有雷达和里程计
 
 1. **点云：** 上游先完成配准、融合及必要的去畸变，然后用 `PointCloud2.header.frame_id` 如实标注 XYZ 所在的参考帧。节点按点云时间把 XYZ 转到建图系。要求 `float32 x/y/z`；启用强度过滤时还要求 `float32 intensity`。非有限点会被丢弃。
-2. **里程计：** `Odometry.header.frame_id` 是位姿的参考系，`child_frame_id` 是这份位姿描述的跟踪帧（如车体或 IMU）。节点按里程计时间将这份位姿转到建图系，供滑窗和 ESDF 使用。`input.odom_child_frame` 必须和消息的子帧一致。默认的 `base_link` 只是示例，不要求任何特定的层级。`input.cloud_topic`、`input.odom_topic` 填实际上游话题，例如 `/cloud_registered`、`/lidar_slam/odom`。
+2. **里程计：** `Odometry.header.frame_id` 是位姿的参考系，`child_frame_id` 是这份位姿描述的跟踪帧（如车体或 IMU）。节点按里程计时间将这份位姿转到建图系，供滑窗和 ESDF 使用。`input.odom_child_frame` 必须和消息的子帧一致。裸节点的回退值 `base_link` 只是示例；安装 `input.yaml` 使用 `imu`。原三维入口不要求特定层级。`input.cloud_topic`、`input.odom_topic` 填实际上游话题，例如 `/cloud_registered`、`/lidar_slam/odom`。
 3. **射线：** 单雷达开启射线时，填写 `input.lidar_frame`。节点从 TF 查询 `odom_child_frame ← lidar_frame`，和消息位姿组合，得到真正发出激光的原点。不需要另发一条 `odom → lidar` 的里程计话题。如果原有里程计消息已经给出雷达位姿，两项都填同一个雷达帧即可。只改消息里的名字不会旋转或平移位姿；用车体原点代替雷达可能在错误的路径上清空体素。
 4. **时间：** 两个消息时间戳必须有效、非零、使用同一时钟基准；`ApproximateTime` 默认接受不超过 **50 ms** 的间隔。节点不插值里程计消息，也不退回最新里程计或最新 TF。输入所需 TF 在对应时间不可用时会跳过该配对，并限频告警。
 
@@ -61,12 +118,14 @@ ros2 launch ly_sensing ly_sensing.launch.py \
 
 任何未指定的配置使用安装目录里的默认文件。参数在启动时读取，修改后重启节点。使用外部 `/clock` 时可设置 `use_sim_time:=true`；这不改变按输入消息时间戳配对的规则。
 
-## 3. ROS 话题
+## 3. 原三维入口 ROS 话题
+
+下表输入为安装 YAML 默认值；直接运行裸节点时仍使用 `~/input/cloud`、`~/input/odom` 回退值。动态入口话题另见上文说明。
 
 | 方向 | 默认话题 | 类型 | 说明 |
 |---|---|---|---|
-| 输入 | `/ly_sensing/input/cloud` | `sensor_msgs/msg/PointCloud2` | 已配准激光雷达点云 |
-| 输入 | `/ly_sensing/input/odom` | `nav_msgs/msg/Odometry` | 两帧由消息标注；位姿表示跟踪帧在里程计参考帧中的位置和朝向 |
+| 输入 | `/ly_localization/registered_cloud` | `sensor_msgs/msg/PointCloud2` | 已配准激光雷达点云 |
+| 输入 | `/ly_localization/odometry` | `nav_msgs/msg/Odometry` | 两帧由消息标注；位姿表示跟踪帧在里程计参考帧中的位置和朝向 |
 | 输出 | `/ly_sensing/map/occ` | `sensor_msgs/msg/PointCloud2` | 概率图的占据体素中心 |
 | 输出 | `/ly_sensing/map/inf_occ` | `sensor_msgs/msg/PointCloud2` | 障碍物膨胀体素中心 |
 | 可选 | `/ly_sensing/map/unk` | `sensor_msgs/msg/PointCloud2` | `visualization.publish_unknown` 开启时发布 |
@@ -115,7 +174,7 @@ ros2 launch ly_sensing ly_sensing.launch.py \
 
 **地图语义：** 未知不是空闲，窗口外不是已经观测过的安全区，滑出窗口的数据也不是全局历史。障碍膨胀层没有障碍时，仍可能落在原始概率图未知区。frontier 只是未知和已知自由空间的边界，不会产生探索目标。需要完整地图语义的进程应使用 C++ 查询，而不是解读 RViz 点云。
 
-**障碍 fading（默认关闭）：** 在 `mapping.yaml` 里设置 `map.fading.enabled: true`，并按需调整
+**障碍 fading（安装 YAML 默认开启，裸配置默认关闭）：** 在 `mapping.yaml` 里设置 `map.fading.enabled: true`，并按需调整
 `map.fading.timeout_sec`（默认 `5.0` 秒，须为有限正数）。最后一次命中批次提交后，窗口内仍占据的体素
 到期回到未知（不是已知空闲）。只暂存或未提交的命中、射线穿过都不续期；已经滑出窗口的体素直接丢弃。
 fading 不区分静态和动态障碍，遮挡或断流期间，两者都可能过期。它独立于 raycasting 开关和可视化：
@@ -173,7 +232,7 @@ ros2 topic echo /ly_sensing/map/occ --field header
 ```
 
 - **节点存在但没有地图：** 检查话题、QoS、两路时间戳和 `child_frame_id`。日志中 `Ignoring input pair` 说明该对输入未融合；检查提示中的源帧、目标帧和时间。`Skipping output` 则表示该轮 TF 投影未发布，可先把输出帧留空确认局部建图。
-- **RViz 看不到：** 先把 `Fixed Frame` 设为输出 `header.frame_id`（默认 `odom`），加入 `/ly_sensing/map/occ`、`/ly_sensing/map/inf_occ` 以及 `/ly_sensing/map/map_bound`。查看 ESDF 时用 `Intensity` 着色，并确保切片高度在 ESDF 更新盒内。
+- **RViz 看不到：** 先把 `Fixed Frame` 设为输出 `header.frame_id`（安装配置为 `map`），加入 `/ly_sensing/map/occ`、`/ly_sensing/map/inf_occ` 以及 `/ly_sensing/map/map_bound`。查看 ESDF 时用 `Intensity` 着色，并确保切片高度在 ESDF 更新盒内。
 - **障碍被误清空或整体偏移：** 核对点坐标所属帧、里程计的跟踪原点、到实际雷达的外参及输入时间戳。只改帧名或加大同步阈值解决不了错误外参或时钟偏差。
 
 安装 `package.xml` 中的测试依赖，并用上述隔离构建命令开启 `-DBUILD_TESTING=ON` 后，运行合成数据和核心回归测试：

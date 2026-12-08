@@ -1,0 +1,16 @@
+/**:
+  ros__parameters:
+    # 只保存动态功能新增参数；建图和显示范围从各自配置文件读取。
+    dynamic:
+      state_topic: "/ly_localization/state" # 定位可信度与版本门控，始终订阅
+      prior_pcd: "/home/hustlyrm/ly_navigation/src/ly_localization/maps/inside_test/map/map.pcd"  # 必填：与定位同坐标、同版本的全局 PCD 绝对路径
+      # map-Z 相对 IMU 全局高度的偏移（m），不是离地高度，也不随 IMU 姿态倾斜。
+      # 必须在文件中填写有限数值，下限 < 上限；允许负值，.nan 表示尚未配置。
+      z_min_offset_m: -0.50
+      z_max_offset_m: 1.20
+      difference_distance_m: 0.10 # 到最近先验点距离严格大于此值时视为新增障碍（m）
+      min_cluster_voxels: 3       # 26 邻域连通簇的最小体素数
+      grid_resolution_m: 0.05     # 二维格边长（m），XY 全长读取 visualization.range
+      closing_enabled: true      # 一次 3×3 方形核闭运算，始终保留原障碍种子
+      input_timeout_sec: 1.0      # 云/有效位姿/状态分别按单调墙钟检查（s）
+      publish_debug_topics: true # false：只发布二维图；true：另发结构云/差分云/状态

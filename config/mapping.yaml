@@ -22,7 +22,7 @@
         enabled: true               # 开启后，将窗口内长时间未重新命中的障碍恢复为未知
         timeout_sec: 5.0              # 自最后一次命中提交起计时（s）
       terrain:
-        enabled: true               # 单帧局部 2.5D 地形，不影响三维概率图
+        enabled: false               # 单帧局部 2.5D 地形，不影响三维概率图
         size_xy: [6.0, 6.0]          # 随跟踪位置移动的分析区 XY 全长（m）
         resolution_m: 0.20           # XY 地形格边长（m）
         tracking_height_m: 0.0      # 开启前填跟踪帧原点的实际离地高度（m）

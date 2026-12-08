@@ -42,6 +42,9 @@ public:
     Bounds mapBounds() const;
     Bounds updateBounds() const;
 
+    /// 完整窗口的原始占据体素中心；含窗口边缘，不包含虚拟地面和顶面。
+    PointCloud occupiedCenters() const;
+
     /// 可选 ESDF；关闭时返回 nullptr。只查询 hasUpdatedRegion() 对应的范围。
     rog_map::ESDFMap * esdf() noexcept { return esdf_map_.get(); }
     const rog_map::ESDFMap * esdf() const noexcept { return esdf_map_.get(); }

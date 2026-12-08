@@ -41,15 +41,16 @@ namespace rog_map {
                    const double &resolution,
                    const bool &sliding_en,
                    const double &sliding_thresh,
-                   const Vec3f &fix_map_origin) : SlidingMap(half_map_size_i,
-                                                         resolution,
-                                                         sliding_en,
-                                                         sliding_thresh,
-                                                         fix_map_origin) {
+                   const Vec3f &fix_map_origin,
+                   bool routine_output_enabled = true)
+            : SlidingMap(half_map_size_i, resolution, sliding_en, sliding_thresh,
+                         fix_map_origin, routine_output_enabled) {
             int map_size = sc_.map_size_i.prod();
             neighbor_free_cnt.resize(map_size, 0);
             resetLocalMap();
-            std::cout << GREEN << " -- [FreeCntMap] Init successfully -- ." << RESET << std::endl;
+            if (routine_output_enabled_) {
+                std::cout << GREEN << " -- [FreeCntMap] Init successfully -- ." << RESET << std::endl;
+            }
             printMapInformation();
         }
 
@@ -57,7 +58,9 @@ namespace rog_map {
 
 
         void resetLocalMap() override {
-            std::cout << RED << " -- [Fro-Map] Clear all local map."<<RESET << std::endl;
+            if (routine_output_enabled_) {
+                std::cout << RED << " -- [Fro-Map] Clear all local map."<<RESET << std::endl;
+            }
             std::fill(neighbor_free_cnt.begin(), neighbor_free_cnt.end(), 0);
         }
 

@@ -27,12 +27,15 @@
 using namespace rog_map;
 
 SlidingMap::SlidingMap(const Vec3i &half_map_size_i, const double &resolution, const bool &map_sliding_en,
-                       const double &sliding_thresh, const Vec3f &fix_map_origin) {
-    std::cout<<"half_map_size_i: "<<half_map_size_i.transpose()<<std::endl;
-    std::cout<<"resolution: "<<resolution<<std::endl;
-    std::cout<<"map_sliding_en: "<<map_sliding_en<<std::endl;
-    std::cout<<"sliding_thresh: "<<sliding_thresh<<std::endl;
-    std::cout<<"fix_map_origin: "<<fix_map_origin.transpose()<<std::endl;
+                       const double &sliding_thresh, const Vec3f &fix_map_origin,
+                       bool routine_output_enabled) : routine_output_enabled_(routine_output_enabled) {
+    if (routine_output_enabled_) {
+        std::cout<<"half_map_size_i: "<<half_map_size_i.transpose()<<std::endl;
+        std::cout<<"resolution: "<<resolution<<std::endl;
+        std::cout<<"map_sliding_en: "<<map_sliding_en<<std::endl;
+        std::cout<<"sliding_thresh: "<<sliding_thresh<<std::endl;
+        std::cout<<"fix_map_origin: "<<fix_map_origin.transpose()<<std::endl;
+    }
     initSlidingMap(half_map_size_i, resolution, map_sliding_en, sliding_thresh, fix_map_origin);
 }
 
@@ -63,6 +66,7 @@ SlidingMap::initSlidingMap(const rog_map::Vec3i &half_map_size_i, const double &
 }
 
 void SlidingMap::printMapInformation() {
+    if (!routine_output_enabled_) return;
     std::cout << GREEN << "\tresolution: " << sc_.resolution << RESET << std::endl;
     std::cout << GREEN << "\tmap_sliding_en: " << sc_.map_sliding_en << RESET << std::endl;
     std::cout << GREEN << "\tlocal_map_size_i: " << sc_.map_size_i.transpose() << RESET << std::endl;

@@ -62,7 +62,9 @@ namespace rog_map {
     if (inflation_ratio % 2 == 0) {
         inflation_ratio += 1;
     }
-    std::cout << RED << " -- [CounterMap] inflation_ratio: " << inflation_ratio << std::endl;
+    if (routine_output_enabled_) {
+        std::cout << RED << " -- [CounterMap] inflation_ratio: " << inflation_ratio << std::endl;
+    }
 #endif
         /* 2) compute the counter sliding map size i, which should be larger than prob map
          *   and consider the inflation step, to ensure the counter is correctly updated
@@ -86,7 +88,9 @@ namespace rog_map {
         md_.occupied_cnt.resize(map_size, 0);
 
         resetLocalMap();
-        std::cout << GREEN << " -- [CounterMap] Init successfully -- ." << RESET << std::endl;
+        if (routine_output_enabled_) {
+            std::cout << GREEN << " -- [CounterMap] Init successfully -- ." << RESET << std::endl;
+        }
         printMapInformation();
     }
 

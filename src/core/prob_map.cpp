@@ -29,9 +29,9 @@
 using namespace rog_map;
 
 void ProbMap::initProbMap() {
+    setRoutineOutputEnabled(cfg_.routine_output_enabled);
     initSlidingMap(cfg_.half_map_size_i, cfg_.resolution,
-                                                      cfg_.map_sliding_en, cfg_.map_sliding_thresh,
-                                                      cfg_.fix_map_origin);
+                   cfg_.map_sliding_en, cfg_.map_sliding_thresh, cfg_.fix_map_origin);
     time_consuming_.resize(7);
     inf_map_ = std::make_shared<InfMap>(cfg_);
 
@@ -41,11 +41,13 @@ void ProbMap::initProbMap() {
                                        cfg_.resolution,
                                        cfg_.map_sliding_en,
                                        cfg_.map_sliding_thresh,
-                                       cfg_.fix_map_origin);
+                                       cfg_.fix_map_origin,
+                                       cfg_.routine_output_enabled);
     }
 
     if (cfg_.esdf_en) {
         esdf_map_ = std::make_shared<ESDFMap>();
+        esdf_map_->setRoutineOutputEnabled(cfg_.routine_output_enabled);
         esdf_map_->initESDFMap(cfg_.half_map_size_i,
                                cfg_.resolution,
                                cfg_.esdf_resolution,
@@ -77,7 +79,9 @@ void ProbMap::initProbMap() {
     }
     resetLocalMap();
 
-    cout << GREEN << " -- [ProbMap] Init successfully -- ." << RESET << endl;
+    if (routine_output_enabled_) {
+        cout << GREEN << " -- [ProbMap] Init successfully -- ." << RESET << endl;
+    }
     printMapInformation();
 }
 
@@ -903,7 +907,9 @@ void ProbMap::discardUpdateBatch() {
 }
 
 void ProbMap::resetLocalMap() {
-    std::cout << RED << " -- [Prob-Map] Clear all local map." << RESET << std::endl;
+    if (routine_output_enabled_) {
+        std::cout << RED << " -- [Prob-Map] Clear all local map." << RESET << std::endl;
+    }
     // Clear local map
     map_empty_ = true;
     fading_entries_.clear();
