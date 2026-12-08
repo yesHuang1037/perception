@@ -1,9 +1,9 @@
 /**:
   ros__parameters:
     map:
-      integration_frame: "odom"      # 体素存储、边界和 C++ 查询使用的坐标系
+      integration_frame: "map"      # 体素存储、边界和 C++ 查询使用的坐标系
       resolution: 0.05                 # 概率栅格边长（m）
-      size: [20.0, 20.0, 4.0]        # 局部地图 XYZ 全长（m）；内部按栅格对齐为奇数尺寸
+      size: [10.0, 10.0, 4.0]        # 局部地图 XYZ 全长（m）；内部按栅格对齐为奇数尺寸
       virtual_height_range: [-2.0, 3.0] # 地图坐标系中的 [虚拟地面, 虚拟顶面]（m）
       sliding:
         enabled: true
@@ -16,16 +16,16 @@
       raycasting:
         enabled: true                 # false：只融合落点，不查雷达外参或清空雷达近场
         batch_size: 1                 # 累积 N 对消息后提交；同批同一格有命中时只用命中
-        update_box: [18.0, 18.0, 4.0] # 雷达附近射线更新盒 XYZ 全长（m）
-        range: [0.3, 8.0]            # [沿射线清空起始距离, 最大射线长度]（m）
+        update_box: [9.0, 9.0, 4.0] # 雷达附近射线更新盒 XYZ 全长（m）
+        range: [0.3, 4.0]            # [沿射线清空起始距离, 最大射线长度]（m）
       fading:
-        enabled: false               # 开启后，将窗口内长时间未重新命中的障碍恢复为未知
+        enabled: true               # 开启后，将窗口内长时间未重新命中的障碍恢复为未知
         timeout_sec: 5.0              # 自最后一次命中提交起计时（s）
       terrain:
-        enabled: false               # 单帧局部 2.5D 地形，不影响三维概率图
+        enabled: true               # 单帧局部 2.5D 地形，不影响三维概率图
         size_xy: [6.0, 6.0]          # 随跟踪位置移动的分析区 XY 全长（m）
         resolution_m: 0.20           # XY 地形格边长（m）
-        tracking_height_m: -1.0      # 开启前填跟踪帧原点的实际离地高度（m）
+        tracking_height_m: 0.0      # 开启前填跟踪帧原点的实际离地高度（m）
         cluster_band_m: 0.04         # 单格地面候选高度簇的最大张幅（m）比较这一组点中最高点和最低点，相差最多 cluster_band_m 
         fit_tolerance_m: 0.04        # 平面拟合允许的竖直残差（m）不同候选点之间的竖直残差，超过该值则认为是异常点
         seed_radius_m: 0.75           # 近车地面种子的搜索半径（m）种子是算法第一个敢认作地面的格子
@@ -48,6 +48,6 @@
       frontier:
         enabled: false                # 未知格紧邻已知空闲格时记为 frontier
       esdf:
-        enabled: false
+        enabled: true
         resolution: 0.1               # ESDF 格边长（m）；对齐至最近的概率格整数倍
         update_box: [5.0, 5.0, 3.0]   # 跟踪参考帧附近的距离场更新盒 XYZ 全长（m）

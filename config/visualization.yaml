@@ -4,9 +4,9 @@
       enabled: true
       output_frame: "map"                   # 空字符串跟随建图系；也可填 map 或其他 TF 可达帧
       rate_hz: 5.0                        # 显示频率（Hz），不影响地图融合
-      range: [12.0, 12.0, 4.0]            # 跟踪参考帧附近的显示盒 XYZ 全长（m），裁剪到地图范围
+      range: [6.0, 6.0, 4.0]            # 跟踪参考帧附近的显示盒 XYZ 全长（m），裁剪到地图范围
       publish_unknown: false              # 开启未知输出；inf_unk 还要求 map.inflation.unknown_enabled
-      esdf_slice_offset_z: -0.5           # ESDF 显示切片相对跟踪参考位置的高度偏移（m）
+      esdf_slice_offset_z: 0.0           # ESDF 显示切片相对跟踪参考位置的高度偏移（m）
       topics:                             # 默认通过 ~ 展开到 /ly_sensing/map/...
         occ: "~/map/occ"
         inf_occ: "~/map/inf_occ"

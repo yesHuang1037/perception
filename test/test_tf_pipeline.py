@@ -20,7 +20,7 @@ import rclpy
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2, PointField
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
-from visualization_msgs.msg import MarkerArray
+from visualization_msgs.msg import Marker, MarkerArray
 
 
 NS = '/ly_sensing_tf_test'
@@ -144,8 +144,50 @@ class TestTfPipeline(unittest.TestCase):
         return next((msg for msg in reversed(self.received[name]) if msg.header.stamp.sec == stamp), None)
 
     def marker_at(self, name, stamp):
-        return next((msg.markers[1] for msg in reversed(self.markers[name])
-                     if msg.markers[1].header.stamp.sec == stamp), None)
+        msg = self.marker_array_at(name, stamp)
+        return next((m for m in msg.markers if m.ns == 'ly_sensing_bounds' and m.id == 1),
+                    None) if msg is not None else None
+
+    def marker_array_at(self, name, stamp):
+        return next((msg for msg in reversed(self.markers[name])
+                     if msg.markers and msg.markers[0].header.stamp.sec == stamp), None)
+
+    def assert_labels(self, stamp, output_offset):
+        self.wait_for(lambda: all(self.marker_array_at(n, stamp) is not None for n in self.markers),
+                      f'bound labels at {stamp}')
+        local = self.marker_array_at('local', stamp)
+        output = self.marker_array_at('global_view', stamp)
+        expected = {0: ('Visualization region', True, False),
+                    1: ('Local map window', False, False),
+                    2: ('Update candidate bounds', False, True)}
+        for msg, frame in ((local, 'odom'), (output, 'map')):
+            self.assertEqual(len(msg.markers), 6, 'ESDF disabled: three boxes and three labels')
+            self.assertEqual(len({(m.ns, m.id) for m in msg.markers}), 6)
+            labels = {m.id: m for m in msg.markers if m.ns == 'ly_sensing_bounds_labels'}
+            self.assertEqual(set(labels), set(expected))
+            for marker_id, (text, _, _) in expected.items():
+                label = labels[marker_id]
+                self.assertEqual(label.type, Marker.TEXT_VIEW_FACING)
+                self.assertEqual(label.action, Marker.ADD)
+                self.assertEqual(label.text, text)
+                self.assertEqual(label.header.frame_id, frame)
+                self.assertEqual(label.header.stamp, Time(sec=stamp))
+                self.assertEqual((label.color.r, label.color.g, label.color.b, label.color.a),
+                                 (1.0, 1.0, 1.0, 1.0))
+                self.assertAlmostEqual(label.scale.z, 0.22)
+                self.assertEqual(label.pose.orientation.w, 1.0)
+        local_by_key = {(m.ns, m.id): m for m in local.markers}
+        output_labels = {m.id: m for m in output.markers if m.ns == 'ly_sensing_bounds_labels'}
+        for marker_id, (_, max_x, max_y) in expected.items():
+            box = local_by_key[('ly_sensing_bounds', marker_id)]
+            anchor = local_by_key[('ly_sensing_bounds_labels', marker_id)].pose.position
+            self.assertAlmostEqual(anchor.x, (max if max_x else min)(p.x for p in box.points))
+            self.assertAlmostEqual(anchor.y, (max if max_y else min)(p.y for p in box.points))
+            self.assertAlmostEqual(anchor.z, max(p.z for p in box.points) + 0.2)
+            transformed = output_labels[marker_id].pose.position
+            self.assertAlmostEqual(transformed.x, output_offset[0] - anchor.y)
+            self.assertAlmostEqual(transformed.y, output_offset[1] + anchor.x)
+            self.assertAlmostEqual(transformed.z, output_offset[2] + anchor.z)
 
     def assert_cloud(self, name, stamp, frame, expected):
         self.wait_for(lambda: self.message_at(name, stamp) is not None, f'{name} cloud at {stamp}')
@@ -188,6 +230,7 @@ class TestTfPipeline(unittest.TestCase):
             self.assertAlmostEqual(q.x, 9.0 - p.y)
             self.assertAlmostEqual(q.y, 22.0 + p.x)
             self.assertAlmostEqual(q.z, 1.0 + p.z)
+        self.assert_labels(100, (9.0, 22.0, 1.0))
 
         self.tf.sendTransform(transform('alignment', 'odom', (-1.0, 3.0, 0.0), 101))
         count = len(self.received['global_view'])
@@ -195,6 +238,7 @@ class TestTfPipeline(unittest.TestCase):
         for msg in self.received['global_view'][count:]:
             self.assertEqual(msg.header.stamp, Time(sec=100))
             self.assertEqual(points(msg), [(7.75, 25.25, 1.25)])
+        self.assert_labels(100, (9.0, 22.0, 1.0))
 
         # The next point is new; the first point must survive in odom and be re-expressed with it.
         self.input_tf(101)
@@ -202,6 +246,7 @@ class TestTfPipeline(unittest.TestCase):
         second = (3.25, 1.75, 0.25)
         self.assert_cloud('local', 101, 'odom', [first, second])
         self.assert_cloud('global_view', 101, 'map', [(5.75, 22.25, 1.25), (5.25, 22.25, 1.25)])
+        self.assert_labels(101, (7.0, 19.0, 1.0))
         # Only the actual lidar origin makes the new point fall within the 2 m ray range.
         self.assert_cloud('ray', 101, 'survey', [(3.25, 1.75, 2.25)])
 

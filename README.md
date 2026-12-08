@@ -73,10 +73,28 @@ ros2 launch ly_sensing ly_sensing.launch.py \
 | 可选 | `/ly_sensing/map/inf_unk` | `sensor_msgs/msg/PointCloud2` | 还需开启 `map.inflation.unknown_enabled` |
 | 可选 | `/ly_sensing/map/frontier` | `sensor_msgs/msg/PointCloud2` | 开启 `map.frontier.enabled` 时发布探索边界 |
 | 可选 | `/ly_sensing/map/esdf`、`/ly_sensing/map/esdf/neg` | `sensor_msgs/msg/PointCloud2` | 开启 `map.esdf.enabled` 时发布建图系的水平切片，随后变换到输出帧；`intensity` 为着色值 |
-| 输出 | `/ly_sensing/map/map_bound` | `visualization_msgs/msg/MarkerArray` | 局部窗（橙）、显示盒（紫）、最近更新候选范围（绿）、可选 ESDF 范围（蓝） |
+| 输出 | `/ly_sensing/map/map_bound` | `visualization_msgs/msg/MarkerArray` | 局部窗（橙）、显示盒（紫）、最近更新候选范围（绿）、可选 ESDF 范围（蓝），附白色英文语义文字 |
 | 可选 | `/ly_sensing/terrain/grid` | `sensor_msgs/msg/PointCloud2` | `map.terrain.enabled` 开启时发布，见下文 |
 
 默认输入是 **Best Effort / Volatile**，`~/map/*` 输出是 **Reliable / Volatile**。关闭 `visualization.enabled` 时不创建 `~/map/*` 发布器，底层更新照常。`~/map/*` 时间戳取**最近一次提交批次的点云时间**。一轮输出共用该时刻的同一个 TF，转换各层点坐标和边框顶点，而不只是改标签。输出 TF 缺失时不等待，跳过本轮发布、下轮重试，不影响建图。没有新提交时，不用最新重定位变换重投影旧快照。收到重复输出不代表地图仍然新鲜，应检查时间戳。
+
+`map_bound` 中边框的含义及参数对应如下。`size` / `update_box` / 显示 `range` 的三个数均为
+建图系 XYZ 方向全长（m），实际范围可能经过栅格对齐和裁剪。
+
+| 颜色 | 白色文字 | 物理语义与参数 |
+|---|---|---|
+| 橙 | `Local map window` | `map.size` 对应的局部地图窗口，窗口内仍可能未知；滑动模式下随跟踪位置移动 |
+| 紫 | `Visualization region` | 跟踪位置 ± `visualization.range / 2`，裁剪到局部地图及 `map.virtual_height_range`，仅限制显示查询 |
+| 绿 | `Update candidate bounds` | 最近批次原点及处理后端点形成的候选包围盒；不代表盒内全部体素已更新，也不等于 `map.raycasting.update_box` |
+| 蓝 | `ESDF updated region` | `map.esdf.update_box` 经栅格对齐和地图边界裁剪后的有效计算范围，仅启用 ESDF 且有有效区域时显示 |
+
+`map.raycasting.update_box` 限制雷达附近的射线更新长方体，`map.raycasting.range` 则是
+`[沿射线清空起始距离, 最大射线长度]`，二者目前没有单独的 Marker。绿色候选包围盒随实际输入变化。
+
+白色文字为朝向相机的 `TEXT_VIEW_FACING` Marker，高度 `0.22 m`，锚点位于各框不同顶角上方
+`0.2 m`（偏移在建图系计算）。文字与框使用同一输出 TF、frame 和时间戳，位于原有的 MarkerArray
+话题，无需新增订阅。边框 namespace 为 `ly_sensing_bounds`，文字为 `ly_sensing_bounds_labels`，
+对应 ID 均为紫 `0`、橙 `1`、绿 `2`、蓝 `3`；ESDF 区域失效时同时删除蓝框和对应文字。
 
 ## 4. 模块与参数
 

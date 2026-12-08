@@ -2,10 +2,10 @@
   ros__parameters:
     input:
       # ~ 表示节点私有命名空间；默认节点启动后为 /ly_sensing/input/...
-      cloud_topic: "/dlio/odom_node/pointcloud/deskewed"  # PointCloud2，已配准；header.frame_id 如实标注点坐标所属帧
-      odom_topic: "/dlio/odom_node/odom"    # Odometry，pose 表示子帧在 header.frame_id 中的位姿
-      odom_child_frame: "livox" # 必须匹配 Odometry.child_frame_id；跟踪参考帧，名称可改
-      lidar_frame: "livox"     # 射线原点；开启射线时需能从 odom_child_frame 经 TF 到达
+      cloud_topic: "/ly_localization/registered_cloud"  # PointCloud2，已配准；header.frame_id 如实标注点坐标所属帧
+      odom_topic: "/ly_localization/odometry"    # Odometry，pose 表示子帧在 header.frame_id 中的位姿
+      odom_child_frame: "imu" # 必须匹配 Odometry.child_frame_id；跟踪参考帧，名称可改
+      lidar_frame: "imu"     # 射线原点；开启射线时需能从 odom_child_frame 经 TF 到达
       tf_timeout_sec: 0.05          # 每次输入 TF 查询的等待上限（秒）；0 表示不等待
       sync_max_delay_sec: 0.05       # 点云、里程计消息时间戳允许的最大差值（秒）
       sync_queue_size: 20           # 每路订阅和配对队列深度；太小可能错过有效配对

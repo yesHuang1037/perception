@@ -48,6 +48,30 @@ Marker boxMarker(const Bounds & box, const std_msgs::msg::Header & header,
     return marker;
 }
 
+/// 角点及竖直偏移先在建图系计算，再与边框使用同一时刻的输出变换。
+Marker labelMarker(const Bounds & box, const std_msgs::msg::Header & header,
+    const Eigen::Isometry3d & output_from_map, int id, const char * text, int corner,
+    bool visible = true) {
+    Marker marker;
+    marker.header = header;
+    marker.ns = "ly_sensing_bounds_labels";
+    marker.id = id;
+    marker.type = Marker::TEXT_VIEW_FACING;
+    marker.action = visible ? Marker::ADD : Marker::DELETE;
+    marker.pose.orientation.w = 1.0;
+    marker.scale.z = 0.22;
+    marker.color.r = marker.color.g = marker.color.b = marker.color.a = 1.0F;
+    marker.text = text;
+    if (!visible) return marker;
+    const Vec3 anchor = output_from_map * Vec3{
+        corner & 1 ? box.max.x() : box.min.x(),
+        corner & 2 ? box.max.y() : box.min.y(), box.max.z() + 0.2};
+    marker.pose.position.x = anchor.x();
+    marker.pose.position.y = anchor.y();
+    marker.pose.position.z = anchor.z();
+    return marker;
+}
+
 template<typename PointT>
 PointCloud2 cloudMessage(const pcl::PointCloud<PointT> & points, const std_msgs::msg::Header & header) {
     PointCloud2 message;
@@ -131,15 +155,25 @@ void Visualization::publish(const LySensing & map, const Vec3 & tracking_positio
 
     if (bounds_->get_subscription_count() == 0) return;
     visualization_msgs::msg::MarkerArray markers;
+    const auto local = map.mapBounds();
+    const auto updated = map.updateBounds();
     markers.markers.push_back(boxMarker(display, header, output_from_map, 0, 0.64F, 0.3F, 0.92F));
-    markers.markers.push_back(boxMarker(map.mapBounds(), header, output_from_map, 1, 0.95F, 0.55F, 0.1F));
-    markers.markers.push_back(boxMarker(map.updateBounds(), header, output_from_map, 2, 0.2F, 0.85F, 0.4F));
+    markers.markers.push_back(boxMarker(local, header, output_from_map, 1, 0.95F, 0.55F, 0.1F));
+    markers.markers.push_back(boxMarker(updated, header, output_from_map, 2, 0.2F, 0.85F, 0.4F));
     if (esdf) {
         Bounds box;
         esdf->getUpdatedBbox(box.min, box.max);
         markers.markers.push_back(boxMarker(box, header, output_from_map, 3,
             0.1F, 0.55F, 1.0F, esdf->hasUpdatedRegion()));
+        markers.markers.push_back(labelMarker(box, header, output_from_map, 3,
+            "ESDF updated region", 3, esdf->hasUpdatedRegion()));
     }
+    markers.markers.push_back(labelMarker(display, header, output_from_map, 0,
+        "Visualization region", 1));
+    markers.markers.push_back(labelMarker(local, header, output_from_map, 1,
+        "Local map window", 0));
+    markers.markers.push_back(labelMarker(updated, header, output_from_map, 2,
+        "Update candidate bounds", 2));
     bounds_->publish(std::move(markers));
 }
 
