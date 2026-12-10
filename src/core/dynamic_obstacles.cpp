@@ -11,10 +11,13 @@
 #include <array>
 #include <functional>
 #include <cmath>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace ly_sensing {
 namespace {
@@ -74,6 +77,67 @@ PointCloud filterStructure(const PointCloud & occupied, const DynamicConfig & c)
     return structured;
 }
 
+PointCloud filterDensity(const PointCloud & obstacles, const DynamicConfig & c) {
+    if (!c.density_filter_enabled || obstacles.empty()) return obstacles;
+    if (obstacles.size() < c.density_min_points) return {};
+    if (obstacles.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+        throw std::invalid_argument("dynamic density cloud exceeds PCL index range");
+    auto positions = std::make_shared<pcl::PointCloud<pcl::PointXYZ>>();
+    positions->reserve(obstacles.size());
+    for (const auto & p : obstacles) positions->push_back(pcl::PointXYZ{p.x, p.y, p.z});
+    pcl::KdTreeFLANN<pcl::PointXYZ> tree;
+    tree.setInputCloud(positions);
+    std::vector<unsigned char> keep(obstacles.size(), 0);
+    std::vector<int> neighbors;
+    std::vector<float> distances;
+    const double radius_squared = c.density_radius_m * c.density_radius_m;
+    // PCL 使用 float 平方距离检索；略扩候选范围后用 double 复核闭球边界。
+    const double search_radius = c.density_radius_m *
+        (1.0 + 4.0 * std::numeric_limits<float>::epsilon());
+    for (std::size_t i = 0; i < positions->size(); ++i) {
+        if (tree.radiusSearch((*positions)[i], search_radius, neighbors, distances) < 0)
+            throw std::runtime_error("dynamic density radius search failed");
+        neighbors.erase(std::remove_if(neighbors.begin(), neighbors.end(), [&](int index) {
+            const auto & a = (*positions)[i];
+            const auto & b = (*positions)[index];
+            const double dx = static_cast<double>(a.x) - b.x;
+            const double dy = static_cast<double>(a.y) - b.y;
+            const double dz = static_cast<double>(a.z) - b.z;
+            return dx * dx + dy * dy + dz * dz > radius_squared;
+        }), neighbors.end());
+        if (neighbors.size() < c.density_min_points) continue;
+        // 保留全部 DBSCAN 簇时，无需簇编号：非噪声恰为所有核心点闭邻域的并集。
+        // 边界点即使先于核心点被访问，也会保留；不沿非核心点继续扩张。
+        for (const int index : neighbors) keep[index] = 1;
+    }
+    PointCloud filtered;
+    filtered.reserve(obstacles.size());
+    for (std::size_t i = 0; i < obstacles.size(); ++i)
+        if (keep[i]) filtered.push_back(obstacles[i]);
+    return filtered;
+}
+
+void filterProjectedArea(cv::Mat & seeds, const DynamicConfig & c) {
+    if (!c.area_filter_enabled) return;
+    cv::Mat labels, stats, centroids;
+    const int count = cv::connectedComponentsWithStats(seeds, labels, stats, centroids, 8, CV_32S);
+    std::vector<unsigned char> keep(count, 0);
+    const double cell_area = c.grid_resolution_m * c.grid_resolution_m;
+    for (int label = 1; label < count; ++label) {
+        const double area = stats.at<int>(label, cv::CC_STAT_AREA) * cell_area;
+        const double tolerance = 16.0 * std::numeric_limits<double>::epsilon() *
+            std::max(area, c.min_projected_area_m2);
+        keep[label] = area >= c.min_projected_area_m2 ||
+            c.min_projected_area_m2 - area <= tolerance;
+    }
+    for (int y = 0; y < seeds.rows; ++y) {
+        auto * row = seeds.ptr<unsigned char>(y);
+        const auto * label_row = labels.ptr<int>(y);
+        for (int x = 0; x < seeds.cols; ++x)
+            if (!keep[label_row[x]]) row[x] = 0;
+    }
+}
+
 DynamicGrid projectObstacles(const PointCloud & obstacles, const Vec3 & tracking,
     const DynamicConfig & c) {
     DynamicGrid grid;
@@ -95,9 +159,10 @@ DynamicGrid projectObstacles(const PointCloud & obstacles, const Vec3 & tracking
         if (gx < 0 || gy < 0 || gx >= grid.width || gy >= grid.height) continue;
         seeds.at<unsigned char>(static_cast<int>(gy), static_cast<int>(gx)) = 255;
     }
+    filterProjectedArea(seeds, c);
     cv::Mat mask;
     if (c.closing_enabled) {
-        // 扩展一圈后闭运算，避免 ROI 边缘被当作外部零值侵蚀；最后保留原始种子。
+        // 扩展一圈后闭运算，避免 ROI 边缘被侵蚀；只并回面积过滤后保留的种子。
         cv::Mat padded, closed;
         cv::copyMakeBorder(seeds, padded, 2, 2, 2, 2, cv::BORDER_CONSTANT, cv::Scalar(0));
         cv::morphologyEx(padded, closed, cv::MORPH_CLOSE, cv::Mat::ones(3, 3, CV_8U));
@@ -113,6 +178,12 @@ DynamicGrid projectObstacles(const PointCloud & obstacles, const Vec3 & tracking
 
 void DynamicConfig::validate() const {
     const auto positive = [](double x) { return std::isfinite(x) && x > 0.0; };
+    if (!positive(density_radius_m) ||
+        !std::isfinite(density_radius_m * density_radius_m) || density_min_points == 0)
+        throw std::invalid_argument("dynamic.density_radius_m must be finite and positive with "
+            "finite squared radius; dynamic.density_min_points must be >=1");
+    if (!positive(min_projected_area_m2))
+        throw std::invalid_argument("dynamic.min_projected_area_m2 must be finite and positive");
     if (!positive(voxel_resolution_m) ||
         (difference_enabled && (!positive(difference_distance_m) ||
             !std::isfinite(difference_distance_m * difference_distance_m))) ||
@@ -174,7 +245,7 @@ DynamicResult DynamicObstacles::process(const PointCloud & occupied, const Vec3 
         throw std::invalid_argument("dynamic tracking position exceeds finite grid range");
     DynamicResult out;
     out.structured = filterStructure(occupied, c);
-    out.obstacles = impl_->classifyByPrior(out.structured);
+    out.obstacles = filterDensity(impl_->classifyByPrior(out.structured), c);
     out.grid = projectObstacles(out.obstacles, tracking, c);
     return out;
 }

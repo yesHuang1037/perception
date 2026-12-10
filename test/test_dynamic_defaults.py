@@ -23,7 +23,9 @@ from std_msgs.msg import String
 
 NS = '/dynamic_defaults_test'
 PRIOR = [(0.625 + .05 * i, .625, .125) for i in range(3)]
-ADDED = [(1.125 + .05 * i, 1.125, .125) for i in range(3)]
+ADDED = [(1.125 + .05 * i, 1.125 + .05 * j, .125) for i in range(3) for j in range(3)]
+NOISE = [(-1.125 + .05 * i, -1.125, .125) for i in range(3)]
+SMALL = [(1.125, -1.125, .025 + .05 * i) for i in range(6)]
 
 
 def generate_test_description():
@@ -55,6 +57,7 @@ def generate_test_description():
         vis.write_text(yaml.safe_dump(visualization))
         params = [str(config / 'input.yaml'), str(config / 'mapping.yaml'), str(vis), str(path),
                   {'input.cloud_topic': f'{NS}/cloud', 'input.odom_topic': f'{NS}/odom',
+                   'map.terrain.enabled': False,
                    'dynamic.state_topic': f'{NS}/state'}]
         nodes.append(Node(package='ly_sensing', executable='dynamic_obstacles_node', namespace=NS,
                           name=name, parameters=params, output='screen'))
@@ -105,12 +108,19 @@ class TestDefaults(unittest.TestCase):
             client = driver.create_client(GetParameters, f'{name}/get_parameters')
             self.assertTrue(client.wait_for_service(timeout_sec=5))
             request = GetParameters.Request(names=['map.filter.point_stride', 'map.raycasting.batch_size',
-                                                  'map.fading.timeout_sec'])
+                'map.fading.timeout_sec', 'dynamic.density_filter_enabled', 'dynamic.density_radius_m',
+                'dynamic.density_min_points', 'dynamic.area_filter_enabled',
+                'dynamic.min_projected_area_m2'])
             future = client.call_async(request)
             wait(future.done)
             values = future.result().values
             self.assertEqual([values[0].integer_value, values[1].integer_value], [2, 1])
             self.assertEqual(values[2].double_value, 5.0)
+            self.assertTrue(values[3].bool_value)
+            self.assertEqual(values[4].double_value, .15)
+            self.assertEqual(values[5].integer_value, 6)
+            self.assertTrue(values[6].bool_value)
+            self.assertEqual(values[7].double_value, .02)
         for name in grids:
             for topic in ('grid', 'structured_cloud', 'obstacle_cloud', 'status'):
                 self.assertEqual(driver.count_publishers(f'{NS}/{name}/dynamic/{topic}'),
@@ -120,8 +130,8 @@ class TestDefaults(unittest.TestCase):
             runtime_generation=1, epoch=1, state_generation=1, pose_revision=1))))
         wait(lambda: statuses and json.loads(statuses[-1].data)['reason'] == 'waiting_for_fresh_pair')
         spin()
-        # Mapping keeps its original stride=2. Duplicate observations leave six distinct hits.
-        points = [p for p in PRIOR + ADDED for _ in range(2)]
+        # Preserve stride=2; noise survives structure filtering, SMALL survives density only.
+        points = [p for p in PRIOR + ADDED + NOISE + SMALL for _ in range(2)]
         cloud = PointCloud2()
         cloud.header.frame_id, cloud.header.stamp = 'map', Time(sec=100)
         cloud.width, cloud.height = len(points), 1
@@ -144,11 +154,12 @@ class TestDefaults(unittest.TestCase):
             self.assertIn(100, results[-1].data)
             self.assertIn(0, results[-1].data)
             self.assertEqual(results[-1].header.stamp, Time(sec=100))
+            self.assertEqual(sum(v == 100 for v in results[-1].data), len(ADDED))
         self.assertEqual(grids['default'][-1], grids['debug'][-1])
         self.assertEqual(grids['default'][-1], grids['renamed'][-1])
         self.assertEqual(renamed['obstacles'][-1], obstacles[-1])
-        self.assertEqual(renamed['structured'][-1].width, 6)
-        self.assertEqual(obstacles[-1].width, 3)
+        self.assertEqual(renamed['structured'][-1].width, len(PRIOR + ADDED + NOISE + SMALL))
+        self.assertEqual(obstacles[-1].width, len(ADDED + SMALL))
         # Debug off must retain the gate and stop producing grids on untrusted state.
         counts = {name: len(values) for name, values in grids.items()}
         state_pub.publish(String(data=json.dumps(dict(trusted=False, has_map=True, stamp_ns=100_100_000_000,

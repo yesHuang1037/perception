@@ -22,6 +22,7 @@ def generate_test_description():
     atexit.register(directory.cleanup)
     base = Path(directory.name)
     common = [str(config / name) for name in ('input.yaml', 'mapping.yaml', 'visualization.yaml')]
+    common.append({'map.terrain.enabled': False})
     source = yaml.safe_load((config / 'dynamic_obstacles.yaml').read_text())
     text = copy.deepcopy(source)
     text['/**']['ros__parameters']['dynamic'].update(
@@ -40,6 +41,13 @@ def generate_test_description():
         ('range', configured, {'visualization.range': [4.01, 5.0, 4.0]}, 'integer cell counts'),
     ]
     for name, extra, message in (
+        ('density_zero', {'dynamic.density_radius_m': 0.0}, 'dynamic.density_radius_m'),
+        ('density_nan', {'dynamic.density_radius_m': float('nan')}, 'dynamic.density_radius_m'),
+        ('density_count', {'dynamic.density_min_points': 0}, 'dynamic.density_min_points'),
+        ('density_count_negative', {'dynamic.density_min_points': -1}, 'dynamic.density_min_points'),
+        ('density_count_type', {'dynamic.density_min_points': 2.5}, 'dynamic.density_min_points'),
+        ('area_negative', {'dynamic.min_projected_area_m2': -0.01}, 'dynamic.min_projected_area_m2'),
+        ('area_inf', {'dynamic.min_projected_area_m2': float('inf')}, 'dynamic.min_projected_area_m2'),
         ('empty_topic', {'visualization.topics.dynamic_grid': ''}, 'topic must not be empty'),
         ('bad_topic', {'visualization.topics.dynamic_grid': '/bad topic'}, 'topic name'),
         ('duplicate_topic', {'dynamic.publish_debug_topics': True,

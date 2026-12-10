@@ -45,6 +45,7 @@ def create_test_description(difference_enabled=True):
         'dynamic.state_topic': f'{NS}/state', 'dynamic.prior_pcd': handle.name,
         'dynamic.z_min_offset_m': -0.5, 'dynamic.z_max_offset_m': 0.5,
         'dynamic.grid_resolution_m': 0.25, 'dynamic.closing_enabled': False,
+        'dynamic.density_filter_enabled': False, 'dynamic.area_filter_enabled': False,
         'visualization.enabled': False, 'visualization.range': [6.0, 6.0, 4.0],
         'dynamic.publish_debug_topics': True,
         'dynamic.difference_enabled': difference_enabled,

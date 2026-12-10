@@ -7,11 +7,16 @@
       prior_pcd: "package://ly_localization/maps/inside_test/map/map.pcd"  # 差分开启时必填：与定位同坐标、同版本的全局 PCD 路径；launch 支持 package:// URI
       # map-Z 相对 IMU 全局高度的偏移（m），不是离地高度，也不随 IMU 姿态倾斜。
       # 必须在文件中填写有限数值，下限 < 上限；允许负值，.nan 表示尚未配置。
-      z_min_offset_m: -0.50
+      z_min_offset_m: -0.15
       z_max_offset_m: 1.20
       difference_distance_m: 0.10 # 到最近先验点距离严格大于此值时视为新增障碍（m）
       min_cluster_voxels: 3       # 26 邻域连通簇的最小体素数
+      density_filter_enabled: false # 差分后 DBSCAN；保留核心点和边界点，删除噪声
+      density_radius_m: 0.15     # 三维邻域半径（m），在差分体素中心上统计
+      density_min_points: 6      # 核心点最少邻域体素数，包含自身
       grid_resolution_m: 0.05     # 二维格边长（m），XY 全长读取 visualization.range
-      closing_enabled: true      # 一次 3×3 方形核闭运算，始终保留原障碍种子
+      area_filter_enabled: false  # 投影后、闭运算前按八邻域连通区域面积过滤
+      min_projected_area_m2: 0.02 # 最小保留面积（m²），5 cm 栅格为 8 格；等于阈值保留
+      closing_enabled: true      # 一次 3×3 方形核闭运算，保留面积过滤后的种子
       input_timeout_sec: 1.0      # 云/有效位姿/状态分别按单调墙钟检查（s）
       publish_debug_topics: true # false：只发布二维图；true：另发结构云/差分云/状态

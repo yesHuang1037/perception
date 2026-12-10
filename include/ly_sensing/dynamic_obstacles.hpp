@@ -17,6 +17,11 @@ struct DynamicConfig {
     double voxel_resolution_m{0.05};
     double difference_distance_m{0.10};
     std::size_t min_cluster_voxels{3};
+    bool density_filter_enabled{true};
+    double density_radius_m{0.15};
+    std::size_t density_min_points{6};  // 三维半径邻域中的体素数，包含自身。
+    bool area_filter_enabled{true};
+    double min_projected_area_m2{0.02};
     double grid_resolution_m{0.05};
     double size_x_m{6.0}, size_y_m{6.0};
     // map 系 Z 轴偏移，必须由调用方显式提供，不代表 IMU 系轴向或离地高度。
@@ -35,7 +40,7 @@ struct DynamicGrid {
 
 struct DynamicResult {
     PointCloud structured;
-    PointCloud obstacles;  // 全部高度的差分体素，尚未经过投影高度裁剪。
+    PointCloud obstacles;  // 密度过滤后的全高度差分体素；未经过投影高度及面积筛选。
     DynamicGrid grid;
 };
 

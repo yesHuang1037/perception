@@ -182,6 +182,15 @@ public:
         const auto minimum = parameter<int64_t>("dynamic.min_cluster_voxels", 3);
         if (minimum < 1) throw std::invalid_argument("dynamic.min_cluster_voxels must be >=1");
         c.min_cluster_voxels = minimum;
+        c.density_filter_enabled = parameter("dynamic.density_filter_enabled", c.density_filter_enabled);
+        c.density_radius_m = parameter("dynamic.density_radius_m", c.density_radius_m);
+        const auto density_minimum = parameter<int64_t>("dynamic.density_min_points",
+            static_cast<int64_t>(c.density_min_points));
+        if (density_minimum < 1)
+            throw std::invalid_argument("dynamic.density_min_points must be >=1");
+        c.density_min_points = static_cast<std::size_t>(density_minimum);
+        c.area_filter_enabled = parameter("dynamic.area_filter_enabled", c.area_filter_enabled);
+        c.min_projected_area_m2 = parameter("dynamic.min_projected_area_m2", c.min_projected_area_m2);
         c.grid_resolution_m = parameter("dynamic.grid_resolution_m", 0.05);
         c.size_x_m = config_.visualization.range.x();
         c.size_y_m = config_.visualization.range.y();
@@ -507,13 +516,22 @@ private:
             RCLCPP_INFO(get_logger(), "[Dynamic/Difference] distance_m=%.3f (strictly greater)", c.difference_distance_m);
         else
             RCLCPP_INFO(get_logger(), "[Dynamic/Difference] no obstacle classification; grid is all free after valid commit");
+        RCLCPP_INFO(get_logger(), "\033[1;36m-- [Dynamic/Density] --\033[0m");
+        RCLCPP_INFO(get_logger(), "[Dynamic/Density] enabled=%s radius_m=%.3f min_points=%zu "
+            "(includes self; DBSCAN core and border points; difference only)",
+            c.density_filter_enabled ? "true" : "false", c.density_radius_m, c.density_min_points);
         RCLCPP_INFO(get_logger(), "\033[1;36m-- [Dynamic/Projection] --\033[0m");
         RCLCPP_INFO(get_logger(), "[Dynamic/Projection] map-Z=[imu_map_z%+.3f, imu_map_z%+.3f] m; "
             "XY=%.3fx%.3f m from visualization.range, resolution=%.3f m, grid=%lldx%lld; "
-            "default_cell=0; closing=%s (3x3 square, once, preserve seeds)", c.z_min_offset_m, c.z_max_offset_m,
+            "default_cell=0; closing=%s (3x3 square, once, preserve filtered seeds)", c.z_min_offset_m, c.z_max_offset_m,
             c.size_x_m, c.size_y_m, c.grid_resolution_m,
             std::llround(c.size_x_m / c.grid_resolution_m), std::llround(c.size_y_m / c.grid_resolution_m),
             c.closing_enabled ? "true" : "false");
+        RCLCPP_INFO(get_logger(), "[Dynamic/Projection] area_filter=%s min_area_m2=%.6f "
+            "(8-neighbor occupied cell area; before closing)",
+            c.area_filter_enabled ? "true" : "false", c.min_projected_area_m2);
+        RCLCPP_INFO(get_logger(), "[Dynamic/Pipeline] structure -> difference -> density -> "
+            "height/projection -> area -> closing");
         RCLCPP_INFO(get_logger(), "\033[1;36m-- [Dynamic/Publication] --\033[0m");
         RCLCPP_INFO(get_logger(), "[Dynamic/Publication] grid=%s; debug_topics=%s; "
             "QoS=Reliable/Volatile/KeepLast1", grid_pub_->get_topic_name(), debug_topics_ ? "true" : "false");

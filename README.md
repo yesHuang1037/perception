@@ -36,8 +36,9 @@ ros2 launch ly_sensing ly_sensing.launch.py
 
 先在 `config/dynamic_obstacles.yaml` 或其外部副本中填写 `z_min_offset_m` 和 `z_max_offset_m`。
 `dynamic.difference_enabled` 默认 true，开启时还需配置 `dynamic.prior_pcd` 全局 PCD，
-支持绝对路径及 launch 解析的 `package://包名/相对路径`；关闭时不解析或加载先验。两个高度偏移默认 `.nan`，未配置会以
-ERROR 停止启动；它们是相对 IMU 全局 Z 的 map-Z 偏移，允许负数，不是离地高度。
+支持绝对路径及 launch 解析的 `package://包名/相对路径`；关闭时不解析或加载先验。核心未配置的两个高度偏移为 `.nan`，
+随包 YAML 已提供数值示例，使用前须按实际安装高度检查；无有效配置会以 ERROR 停止启动。
+它们是相对 IMU 全局 Z 的 map-Z 偏移，允许负数，不是离地高度。
 
 ```bash
 ros2 launch ly_sensing dynamic_obstacles.launch.py dynamic_config:=/absolute/path/to/dynamic.yaml
@@ -48,8 +49,9 @@ ros2 launch ly_sensing dynamic_obstacles.launch.py dynamic_config:=/absolute/pat
 加载 input → mapping → visualization → dynamic 四份参数文件，均可用对应的
 `*_config` 参数替换。动态文件只保存新增参数，不重复覆盖建图与可视化参数。
 输入为定位输出的 map 系完整配准云、map 系 IMU 三维里程计和可信定位状态。
-处理顺序为原 ROG-Map → 原始占据空间降噪 → 障碍判定（当前为可选全局先验差分）→ 随 IMU 高度移动的高度带 →
-二维投影与一次 3×3 方形核闭运算（先膨胀后腐蚀，再并回原障碍种子）。
+处理顺序为原 ROG-Map → 原始占据空间降噪 → 障碍判定（当前为可选全局先验差分）→ DBSCAN 密度过滤 →
+随 IMU 高度移动的高度带及二维投影 → 八邻域投影面积过滤 → 一次 3×3 方形核闭运算
+（先膨胀后腐蚀，只并回面积过滤后保留的种子）。
 
 建图继承 mapping 的 5 cm、抽样步长 **2**、逐帧批次 **1** 和 fading **5 秒**；本入口不暗中调参。
 二维 XY 全长读取 `visualization.range` 的 XY，默认 6×6 m、5 cm、120×120；Z 分量不控制高度带。
@@ -58,7 +60,33 @@ ros2 launch ly_sensing dynamic_obstacles.launch.py dynamic_config:=/absolute/pat
 关闭差分后继续建图及空间过滤，结构云保留，障碍云为空，有效输入成功处理后的二维图全部为 free。
 体素柱分类尚未实现；核心已分开空间过滤、差分判定和二维投影，供后续接入。
 
-默认仅创建 `~/dynamic/grid` 业务发布器。`dynamic.publish_debug_topics: true` 还会创建
+**差分后密度与投影面积过滤：** 核心和 YAML 均默认开启两层过滤，可分别关闭，修改后重启生效。
+
+| 参数（均在 `dynamic` 下） | 默认值 | 判定与单位 |
+|---|---|---|
+| `density_filter_enabled` | `true` | 在先验差分后启用 DBSCAN 密度过滤 |
+| `density_radius_m` | `0.15` | 三维闭球邻域半径，m |
+| `density_min_points` | `6` | 核心点最少邻域体素数，包含自身 |
+| `area_filter_enabled` | `true` | 二维投影后、闭运算前启用面积过滤 |
+| `min_projected_area_m2` | `0.02` | 八邻域连通区域最小保留面积，m²；等于阈值保留 |
+
+密度在差分体素中心上统计，不是原始雷达回波密度，不使用已匹配先验的静态点补足邻居数。
+保留全部 DBSCAN 密度簇的核心点及边界点，删除噪声，保持输入顺序；没有额外的最小簇大小条件。
+原 `min_cluster_voxels` 仍只用于差分前的 26 邻域连通簇过滤，与差分后的密度阈值独立。
+密度过滤使用全高度差分体素，随后才按原 Z 高度带投影。
+
+面积使用高度带及 XY 输出范围内实际占据格数乘以 `grid_resolution_m²`，不是包围盒、凸包或三维点数。
+同一 XY 格中的多个高度体素只计一格；默认 5 cm 栅格下，`0.02 m²` 为 8 格。
+小区域先删除再执行闭运算，避免噪声先被连接扩大；面积过滤不改变三维障碍云。
+全部过滤或空输入时，二维图仍按当前增量层语义输出全 `0`，不增加多帧确认或二维历史。
+
+半径和面积须为有限正数，半径平方须有限，邻域点数须为正整数；即使关闭过滤也校验参数，非法配置启动报错。
+调参时保持同一录包、地图分辨率和 Z 配置，分别观察结构云、障碍云和二维图：增大半径或降低最少邻居数通常会保留更多点，
+增大最小投影面积会删除更多小区域。默认阈值只是起点，尚未经过实测标定；细杆、低矮小物体也可能被滤除。
+连续、密集且面积较大的地面波动仍可能通过，本功能不做地面估计。
+两个开关均设为 `false` 时恢复原有差分及投影处理。
+
+`dynamic.publish_debug_topics: false` 时仅创建 `~/dynamic/grid` 业务发布器；随包 YAML 当前为 `true`，还会创建
 `~/dynamic/structured_cloud`、`~/dynamic/obstacle_cloud` 和 `~/dynamic/status`；开关只读，修改后重启。
 调试关闭时跳过点云转换和状态序列化，但仍订阅 `dynamic.state_topic`，用于可信度和版本门控。
 所有动态输出为 Reliable / Volatile / Keep Last 1，原三维入口不受开关影响。
@@ -67,11 +95,11 @@ ros2 launch ly_sensing dynamic_obstacles.launch.py dynamic_config:=/absolute/pat
 |---|---|
 | `~/dynamic/grid` | 二维新增障碍增量图：`100` 为新增障碍及闭运算补出的障碍，其他格默认 `0`，不输出 `-1`。用于观察所选高度带内新增障碍的 XY 分布；RViz 使用 Map 显示。 |
 | `~/dynamic/structured_cloud` | 原始占据层经过 26 邻域小簇过滤后的体素中心，包含静态结构和新增障碍。用于检查建图及空间降噪效果；RViz 使用 PointCloud2 显示。 |
-| `~/dynamic/obstacle_cloud` | 稳定体素中心中，到先验最近点距离超过阈值的三维点。用于检查新增障碍差分结果，包括新增后静止的物体；关闭差分时为空。RViz 使用 PointCloud2 显示。 |
+| `~/dynamic/obstacle_cloud` | 到先验最近点距离超过阈值、且经过 DBSCAN 密度过滤的全高度差分体素。用于检查密度过滤后的新增障碍，包括新增后静止的物体；关闭差分时为空。RViz 使用 PointCloud2 显示。 |
 | `~/dynamic/status` | 文本状态：结果有效性、最近结果时间、处理代次和内部状态原因。用于判断暂停、恢复及结果新鲜度；通过 `ros2 topic echo` 查看，不显示几何内容。 |
 
-两份调试点云都保留局部地图的全高度，尚未执行二维高度带筛选或形态学处理，
-因此高处差分点可能出现在障碍云中而不出现在二维图中。
+两份调试点云都保留局部地图的全高度，尚未执行二维高度带筛选、面积过滤或形态学处理，
+因此高处差分点或投影面积不足的密集小簇可能出现在障碍云中而不出现在二维图中。
 二维图每轮从全 `0` 重建，障碍覆盖为 `100`，无二维历史。
 `0` 表示本增量层未标记障碍，包括没有回波的区域，不表示已观测或保证可通行；
 不能代替静态 `/map`，也不改变原三维地图的未知语义。原入口和地形实现、测试保留，地形默认关闭。

@@ -25,6 +25,8 @@ DynamicConfig config() {
     c.difference_distance_m = 0.1;
     c.z_min_offset_m = -0.5; c.z_max_offset_m = 0.5;
     c.closing_enabled = false;
+    c.density_filter_enabled = false;
+    c.area_filter_enabled = false;
     return c;
 }
 int cell(const DynamicGrid & g, double x, double y) {
@@ -200,4 +202,143 @@ TEST(Dynamic, GridHasNoTwoDimensionalObstacleHistory) {
     DynamicObstacles core(c, prior);
     EXPECT_EQ(cell(core.process(cloud({{1.125, 0.125, 0.125}}), Vec3::Zero()).grid, 1.125, 0.125), 100);
     EXPECT_EQ(cell(core.process(prior, Vec3::Zero()).grid, 1.125, 0.125), 0);
+}
+
+TEST(Dynamic, DensityKeepsCoreAndBorderInInputOrderAndCountsSelf) {
+    auto c = config();
+    c.voxel_resolution_m = 0.0625;
+    c.min_cluster_voxels = 1;
+    c.density_filter_enabled = true;
+    c.density_radius_m = 0.125;
+    c.density_min_points = 4;
+    // 两端只有三个邻域点，是边界点；中间两个点各有四个邻域点。
+    const auto points = cloud({{0.75, 0, 0}, {0.125, 0, 0}, {0, 0, 0},
+                               {-0.0625, 0, 0}, {0.0625, 0, 0}});
+    const auto prior = cloud({{5, 5, 5}});
+    const auto out = DynamicObstacles(c, prior).process(points, Vec3::Zero());
+    ASSERT_EQ(out.structured.size(), 5U);
+    ASSERT_EQ(out.obstacles.size(), 4U);
+    for (std::size_t i = 0; i < out.obstacles.size(); ++i)
+        EXPECT_FLOAT_EQ(out.obstacles[i].x, points[i + 1].x);
+
+    c.density_min_points = 5;
+    const auto rejected = DynamicObstacles(c, prior).process(points, Vec3::Zero());
+    EXPECT_TRUE(rejected.obstacles.empty());
+    EXPECT_TRUE(std::all_of(rejected.grid.cells.begin(), rejected.grid.cells.end(),
+        [](int8_t v) { return v == 0; }));
+    c.density_min_points = 1;
+    EXPECT_EQ(DynamicObstacles(c, prior).process(points, Vec3::Zero()).obstacles.size(), 5U);
+    c.density_filter_enabled = false;
+    EXPECT_EQ(DynamicObstacles(c, prior).process(points, Vec3::Zero()).obstacles.size(), 5U);
+}
+
+TEST(Dynamic, DensityUsesOnlyDifferenceAndEmptyCloudIsValid) {
+    auto c = config();
+    c.voxel_resolution_m = 0.0625;
+    c.min_cluster_voxels = 1;
+    c.difference_distance_m = 0.01;
+    c.density_filter_enabled = true;
+    c.density_radius_m = 0.125;
+    c.density_min_points = 4;
+    const auto prior = cloud({{-0.0625, 0, 0}, {0, 0, 0}, {0.0625, 0, 0}});
+    auto points = prior;
+    points += cloud({{0.125, 0, 0}});
+    DynamicObstacles core(c, prior);
+    EXPECT_EQ(core.process(points, Vec3::Zero()).structured.size(), 4U);
+    EXPECT_TRUE(core.process(points, Vec3::Zero()).obstacles.empty());
+    EXPECT_TRUE(core.process({}, Vec3::Zero()).obstacles.empty());
+    c.density_filter_enabled = false;
+    EXPECT_EQ(DynamicObstacles(c, prior).process(points, Vec3::Zero()).obstacles.size(), 1U);
+}
+
+TEST(Dynamic, AreaThresholdIncludesEqualityAndMapBorder) {
+    auto c = config();
+    c.min_cluster_voxels = 1;
+    c.area_filter_enabled = true;
+    c.min_projected_area_m2 = 3 * 0.25 * 0.25;
+    const auto prior = cloud({{5, 5, 5}});
+    for (int n = 2; n <= 4; ++n) {
+        PointCloud points;
+        for (int i = 0; i < n; ++i)
+            points += cloud({{-2.875 + i * 0.25, -2.875, 0.125}});
+        const auto out = DynamicObstacles(c, prior).process(points, Vec3::Zero());
+        EXPECT_EQ(out.obstacles.size(), static_cast<std::size_t>(n));
+        EXPECT_EQ(std::count(out.grid.cells.begin(), out.grid.cells.end(), 100), n < 3 ? 0 : n);
+        EXPECT_EQ(out.grid.cells[0], n < 3 ? 0 : 100);
+    }
+}
+
+TEST(Dynamic, AreaUsesEightNeighborsAndUniqueObservedCells) {
+    auto c = config();
+    c.min_cluster_voxels = 1;
+    c.area_filter_enabled = true;
+    c.min_projected_area_m2 = 3 * 0.25 * 0.25;
+    const auto prior = cloud({{5, 5, 5}});
+    const auto diagonal = cloud({{0.125, 0.125, 0.125}, {0.375, 0.375, 0.125},
+                                  {0.625, 0.625, 0.125}});
+    const auto out = DynamicObstacles(c, prior).process(diagonal, Vec3::Zero());
+    EXPECT_EQ(std::count(out.grid.cells.begin(), out.grid.cells.end(), 100), 3);
+    // 多高度体素只形成一个投影格；不能用包围盒或三维点数计算面积。
+    const auto column = cloud({{0.125, 0.125, -0.375}, {0.125, 0.125, -0.125},
+                                {0.125, 0.125, 0.125}});
+    const auto rejected = DynamicObstacles(c, prior).process(column, Vec3::Zero());
+    EXPECT_EQ(rejected.obstacles.size(), 3U);
+    EXPECT_EQ(cell(rejected.grid, 0.125, 0.125), 0);
+    c.area_filter_enabled = false;
+    EXPECT_EQ(cell(DynamicObstacles(c, prior).process(column, Vec3::Zero()).grid,
+        0.125, 0.125), 100);
+}
+
+TEST(Dynamic, AreaRunsAfterHeightClippingAndBeforeClosing) {
+    auto c = config();
+    c.min_cluster_voxels = 1;
+    c.area_filter_enabled = true;
+    c.min_projected_area_m2 = 2 * 0.25 * 0.25;
+    c.closing_enabled = true;
+    const auto prior = cloud({{5, 5, 5}});
+    // 左侧两个单格可被闭运算连接，但必须先删除；右侧两格正常保留。
+    const auto points = cloud({{0.125, 0.125, 0.125}, {0.625, 0.125, 0.125},
+                                {1.625, 0.125, 0.125}, {1.875, 0.125, 0.125}});
+    const auto out = DynamicObstacles(c, prior).process(points, Vec3::Zero());
+    EXPECT_EQ(out.obstacles.size(), 4U);
+    EXPECT_EQ(cell(out.grid, 0.125, 0.125), 0);
+    EXPECT_EQ(cell(out.grid, 0.375, 0.125), 0);
+    EXPECT_EQ(cell(out.grid, 0.625, 0.125), 0);
+    EXPECT_EQ(cell(out.grid, 1.625, 0.125), 100);
+    EXPECT_EQ(cell(out.grid, 1.875, 0.125), 100);
+    const auto clipped = cloud({{0.125, 0.125, 0.125}, {0.375, 0.125, 1.125}});
+    const auto small = DynamicObstacles(c, prior).process(clipped, Vec3::Zero());
+    EXPECT_EQ(small.obstacles.size(), 2U);
+    EXPECT_EQ(cell(small.grid, 0.125, 0.125), 0);
+}
+
+TEST(Dynamic, AreaDecimalThresholdAndDefaultFilterConfiguration) {
+    DynamicConfig c;
+    EXPECT_TRUE(c.density_filter_enabled);
+    EXPECT_TRUE(c.area_filter_enabled);
+    EXPECT_DOUBLE_EQ(c.density_radius_m, 0.15);
+    EXPECT_EQ(c.density_min_points, 6U);
+    EXPECT_DOUBLE_EQ(c.min_projected_area_m2, 0.02);
+    c.z_min_offset_m = -0.5; c.z_max_offset_m = 0.5;
+    c.min_cluster_voxels = 1;
+    c.density_filter_enabled = false;
+    c.closing_enabled = false;
+    c.min_projected_area_m2 = std::nextafter(0.02, 1.0);
+    PointCloud points;
+    for (int i = 0; i < 8; ++i)
+        points += cloud({{0.025 + 0.05 * i, 0.025, 0.025}});
+    const auto out = DynamicObstacles(c, cloud({{5, 5, 5}})).process(points, Vec3::Zero());
+    EXPECT_EQ(std::count(out.grid.cells.begin(), out.grid.cells.end(), 100), 8);
+}
+
+TEST(Dynamic, RejectsInvalidDensityAndAreaEvenWhenDisabled) {
+    for (const double value : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(),
+                               std::numeric_limits<double>::infinity()}) {
+        auto c = config(); c.density_radius_m = value;
+        EXPECT_THROW(c.validate(), std::invalid_argument);
+        c = config(); c.min_projected_area_m2 = value;
+        EXPECT_THROW(c.validate(), std::invalid_argument);
+    }
+    auto c = config(); c.density_min_points = 0;
+    EXPECT_THROW(c.validate(), std::invalid_argument);
 }
