@@ -13,8 +13,10 @@ flowchart LR
     S[定位状态门控] --> G
     G --> V[原始占据体素中心]
     V --> N[26 邻域连通簇过滤]
-    P[全局 PCD 只读 KD-tree] --> D[三维单向差分]
-    N --> D
+    N --> B{差分开关}
+    P[开启时加载全局 PCD 只读 KD-tree] --> D[三维单向差分]
+    B -->|开启| D
+    B -->|关闭| E[无障碍判定: 空障碍云及全 free 栅格]
     D --> H[随 IMU 高度平移的 map-Z 高度带]
     H --> X[XY 投影与一次闭运算]
 ```
@@ -25,10 +27,19 @@ flowchart LR
 不使用膨胀层。26 邻域包括共面、共边、共顶点，按不同体素计数，初始删除少于 3 个体素的簇。
 空间稳定不等于跨帧确认；不要求物体连续出现多帧。
 
-启动时显式加载全局 PCD，仅需 scalar float32/float64 XYZ（内部转换为 float32，超出可表示范围则拒绝），可有额外字段。
+差分开启时在启动阶段显式加载全局 PCD，仅需 scalar float32/float64 XYZ（内部转换为 float32，超出可表示范围则拒绝），可有额外字段。
 文件必须非空、全部 XYZ 有限；坏文件直接停止启动。
 全局地图资源、坐标和版本必须与定位一致，运行中不更新先验，也不自动从定位读取其地图。
-对每个稳定中心查询最近先验点，距离 **严格大于** `difference_distance_m` 才视为新增障碍。
+`dynamic.difference_enabled` 默认为 true。开启时对每个稳定中心查询最近先验点，
+距离 **严格大于** `difference_distance_m` 才视为新增障碍。
+关闭时不解析先验路径、不加载 PCD，也不构建或查询 KD-tree，先验参数可省略；
+继续空间过滤和建图，结构云保留，障碍云为空，有效提交后的二维图全为 `0`。
+体素柱特征分类尚未实现，不把关闭差分解释为已启用其他分类器。
+
+核心数据流为 `occupiedCenters → filterStructure → classifyByPrior → projectObstacles`，
+ROS 层负责输入校验、先验加载、门控和发布。空间过滤结果独立于差分开关；
+后续体素柱分类可使用稳定结构并将占据种子交给二维后处理，本轮不新增插件接口。
+公共核心调用改为 `process(occupied, tracking)`，不再传入仅供旧零值证据使用的 observed 点云。
 该差分不表示先验中的物体已消失，也不证明检测物体正在运动。
 
 ## 输入与射线约定
@@ -87,20 +98,20 @@ map 系 XY 全长直接读取 `visualization.range` 的 X/Y，默认 6×6 m、�
 原点随网格对齐移动，机器人相对图中心最多有一格的对齐偏移。
 行主序索引 `y*width+x`；窗口外不输出、不视为安全。
 
-每轮重新生成，无二维历史。差分体素中心按 XY 落格；默认做一次 3×3 闭运算，
+每轮从全 `0` 重新生成，无二维历史，不产生 `-1`。差分体素中心按 XY 落格；默认做一次 3×3 闭运算，
 先膨胀再腐蚀（OpenCV `MORPH_CLOSE`、3×3 全 1 方形核、一次迭代、常量零边界），
 再与原始障碍种子取并集，防止边缘种子被侵蚀。闭运算连接小间隙、填小孔，不等于安全膨胀。
 只实现可关闭的闭运算；开运算、二维小簇删除、额外安全膨胀均未启用或新增。
 
 | 数值 | 含义 |
 |---|---|
-| 100 | 本轮高度带内新增占据，或闭运算补出的障碍；优先于所有其他证据 |
-| 0 | 当前帧有回波落在某稳定体素内，该体素匹配先验且与高度带相交，该 XY 列没有新增障碍证据 |
-| -1 | 其他情况：无回波支持、结构被空间过滤、仅有历史静态结构、无有效投影等 |
+| 100 | 本轮高度带内新增占据，或闭运算补出的障碍，覆盖默认空闲值 |
+| 0 | 本增量层未标记障碍，包括无回波、被过滤的小簇、先验匹配或高度带外等区域 |
 
-`0` 只表示没有检测到新增障碍的回波支持，**不代表射线穿过的完整空闲空间**，也不保证机器人
-完整轮廓可通行。闭运算允许把未知格或先验匹配格补为 100。差分为空仍发布当前结构、空障碍云
-和当前格图；不能把空障碍云等同于整图已知空闲。本图是动态增量层，不能直接替代静态 `/map`。
+`0` 不要求本帧回波支持，也不代表已观测、射线证实的空闲或机器人完整轮廓可通行。
+差分为空仍发布当前结构、空障碍云和全 `0` 栅格；关闭差分时同样输出全 `0`，
+但保留定位门控，输入无效不能发布伪造的新鲜空闲图。
+本图是动态增量层，不能直接替代静态 `/map`；三维概率地图仍区分未知、空闲和占据。
 
 ## 状态、线程与失效
 
@@ -128,12 +139,13 @@ map 系 XY 全长直接读取 `visualization.range` 的 X/Y，默认 6×6 m、�
 
 先执行包 README 的隔离构建并加载 `install/perception/local_setup.bash`。
 需要 OpenCV core/imgproc、PCL io/kdtree 和 yaml-cpp；依赖均只链接本包目标。
-先编辑 `config/dynamic_obstacles.yaml` 的外部副本，填入先验绝对路径及两项高度偏移，示意：
+先编辑 `config/dynamic_obstacles.yaml` 的外部副本，填入两项高度偏移；开启差分时填先验路径，示意：
 
 ```yaml
 /**:
   ros__parameters:
     dynamic:
+      difference_enabled: true
       prior_pcd: "/absolute/path/to/global_prior.pcd"
       z_min_offset_m: -0.20  # 仅示意，必须按实际避碰范围替换
       z_max_offset_m: 0.30
@@ -148,7 +160,8 @@ ros2 launch ly_sensing dynamic_obstacles.launch.py dynamic_config:=/absolute/pat
 launch 只组织文件和进程，不再提供 `prior_pcd`、`z_min_offset`、`z_max_offset` 参数。
 支持 `input_config`、`mapping_config`、`visualization_config`、`dynamic_config` 和 `use_sim_time`。
 默认加载顺序 input → mapping → visualization → dynamic；dynamic 文件不包含 map 或
-visualization 的重复配置。所有功能参数只读，修改后重启；非法配置、PCD 校验失败以 ERROR
+visualization 的重复配置。保留 `package://包名/相对路径` 写法，仅在差分开启时解析；
+关闭时资源包或 PCD 不存在也不影响启动。所有功能参数只读，修改后重启；非法配置、PCD 校验失败以 ERROR
 退出，修正并重启后才重新校验，不宣称启动失败能自动恢复。
 不要同时用默认同名 `ly_sensing` 节点启动两个入口；独立调试须使用不同命名空间/名字。
 原 `ly_sensing.launch.py`、三维入口、旧地形实现与测试保留，地形默认关闭。
@@ -156,7 +169,7 @@ visualization 的重复配置。所有功能参数只读，修改后重启；非
 | 配置来源 | 动态入口实际读取的值 |
 |---|---|
 | `mapping.yaml` | 概率体素 0.05 m、point_stride **2**、batch_size **1**、fading 开启且 **5.0 s**、terrain 关闭；其余射线/概率/膨胀/ESDF/滑窗值原样读取 |
-| `visualization.yaml` | `visualization.range` XY 全长用于二维尺寸，默认 `[6,6,4]` 得到 120×120；Z 不作高度带，原显示适配器不启动 |
+| `visualization.yaml` | `visualization.range` XY 全长用于二维尺寸，默认 `[6,6,4]` 得到 120×120；Z 不作高度带；`visualization.topics.dynamic_*` 设置输出名称，原显示适配器不启动 |
 | `input.yaml` | 输入话题、map/imu 约定、50 ms 配对间隔和队列等 |
 | `dynamic_obstacles.yaml` | 仅下表新增参数，不再强制 stride=1 或覆盖 fading=0.5 s |
 
@@ -166,21 +179,36 @@ visualization 的重复配置。所有功能参数只读，修改后重启；非
 | 新增只读参数（`dynamic.` 前缀） | 默认值 | 含义与校验 |
 |---|---|---|
 | `state_topic` | `/ly_localization/state` | 定位可信度、地图存在性、代次和版本门控；始终订阅，不受调试开关影响，非空 |
-| `prior_pcd` | `""` | 必填绝对路径，XYZ 有限非空、与定位同坐标及版本；只在启动加载 |
+| `difference_enabled` | `true` | 是否执行先验差分；false 时无障碍判定，二维全 free，保留建图、空间过滤及定位门控 |
+| `prior_pcd` | `""` | 差分开启时必填绝对路径（launch 也支持 package://包名/相对路径），XYZ 有限非空、与定位同坐标及版本；关闭时不解析或加载 |
 | `z_min_offset_m` | `.nan` | 必填 map-Z 下偏移（m），有限，允许负数 |
 | `z_max_offset_m` | `.nan` | 必填 map-Z 上偏移（m），有限且大于下偏移 |
-| `difference_distance_m` | `0.10` | 稳定中心到最近先验点距离严格大于阈值时为新增障碍，有限正数，m |
+| `difference_distance_m` | `0.10` | 稳定中心到最近先验点距离严格大于阈值时为新增障碍，开启差分时须为有限正数，m |
 | `min_cluster_voxels` | `3` | 26 邻域簇最少不同体素数，整数 ≥1 |
 | `grid_resolution_m` | `0.05` | 二维格边长，有限正数，m；XY 尺寸来自 visualization 文件 |
 | `closing_enabled` | `true` | 一次 3×3 方形核闭运算后并回种子 |
 | `input_timeout_sec` | `1.0` | 云/有效前进位姿/可解析状态分别按接收单调墙钟检查，有限 `(0,60]` s |
 | `publish_debug_topics` | `false` | 只控制三项调试输出的创建与转换/序列化，不改变算法和内部有效性门控 |
 
+输出名称单独配置在 `visualization.yaml`，均为只读参数：
+
+```yaml
+visualization:
+  topics:
+    dynamic_grid: "~/dynamic/grid" # 例如改为 /local_costmap，最终发布名随之改变
+    dynamic_structured_cloud: "~/dynamic/structured_cloud"
+    dynamic_obstacle_cloud: "~/dynamic/obstacle_cloud"
+    dynamic_status: "~/dynamic/status"
+```
+
+名称支持绝对、相对和私有形式，ROS remap 继续生效；启动校验名称合法且非空，
+启用输出的最终名称（含 remap）不得重复。调试开关只控制调试发布器，不改变配置后的 grid 名称。
+
 | 输出（默认节点名 `/ly_sensing`） | 类型 | 默认 | 开启调试 | 显示内容与具体作用 |
 |---|---|---|---|---|
 | `~/dynamic/grid` | OccupancyGrid | 发布 | 发布 | 所选高度带内新增障碍的二维 XY 分布，含闭运算结果；用于观察动态增量层。 |
 | `~/dynamic/structured_cloud` | PointCloud2 | 不创建发布器 | 发布 | 原始占据层经过 26 邻域小簇过滤后的体素中心，包含静态结构和新增障碍；用于检查占据结构及降噪效果。 |
-| `~/dynamic/obstacle_cloud` | PointCloud2 | 不创建发布器 | 发布 | 稳定中心到先验最近点距离严格超过差分阈值的三维点；用于检查差分是否误检或漏检，不表示已估计目标运动速度。 |
+| `~/dynamic/obstacle_cloud` | PointCloud2 | 不创建发布器 | 发布 | 稳定中心到先验最近点距离严格超过差分阈值的三维点；用于检查差分是否误检或漏检，不表示已估计目标运动速度；关闭差分时为空。 |
 | `~/dynamic/status` | String | 不创建发布器 | 发布 | valid/source_stamp_ns/generation/reason 文本；用于判断当前结果是否有效、何时产生，以及暂停或等待的原因。 |
 
 ### 显示与排查方式
@@ -189,17 +217,16 @@ visualization 的重复配置。所有功能参数只读，修改后重启；非
 `/ly_sensing/dynamic/grid`，其余话题同理；修改节点名或命名空间后随之变化。
 RViz 的 Fixed Frame 设为 `map`，添加 Map 查看 grid，添加 PointCloud2 查看两份调试点云。
 采用 RViz 的 Map 配色方案时，通常 `100` 为黑色、`0` 为白色、`-1` 为灰色；
-配色由显示端决定，实际语义以栅格数值为准。点云颜色也由 PointCloud2 显示设置决定，
+当前增量图不再生成 `-1`，有效图未标障碍处通常显示白色。配色由显示端决定，实际语义以栅格数值为准。点云颜色也由 PointCloud2 显示设置决定，
 不通过点云颜色区分静态或运动状态。
 
-- **grid**：每轮先将所有格设为 `-1`。高度带内、通过空间过滤且匹配先验的体素，
-  只有本帧有有效回波落入该体素时，才将对应 XY 格置 `0`；新增障碍及闭运算结果最终置 `100`，
-  优先覆盖 `0`。没有投影证据的区域保持未知，不把三维射线经过的空间直接投为 free。
-  每轮不累计二维历史，因此上一轮的 `0` 在本轮缺少证据时会回到 `-1`；
-  新增障碍被三维地图清除后，对应格也可能回到 `-1`，不会自动成为 `0`。
+- **grid**：每轮将所有格设为 `0`；高度带内新增障碍及闭运算补出的格置 `100`。
+  无回波、先验匹配或无有效障碍投影的区域仍为 `0`，不表达观测覆盖范围。
+  不累计二维历史；三维历史障碍被清除且未再次判定占据后，原位置回到 `0`。
+  关闭差分时全 free 只表示当前未启用障碍判定，不能作为安全通行证据。
 - **structured_cloud**：显示当前局部地图内、排除虚拟地面及顶面边界的稳定占据体素中心，
   不是原始雷达回波，也不是全局先验点云。三维地图短时保留的历史占据也可能出现在其中。
-- **obstacle_cloud**：是 structured_cloud 中不匹配先验的点，包含新增后静止的物体。
+- **obstacle_cloud**：开启差分时是 structured_cloud 中不匹配先验的点，包含新增后静止的物体；关闭时为空。
   两份点云均保留局部地图全高度，不受二维投影高度带限制，也没有二维闭运算补点。
   因此高处差分点可以只出现在障碍云中；二维闭运算补出的格也可能没有对应障碍云点。
 - **status**：不显示几何内容，可用 `ros2 topic echo /ly_sensing/dynamic/status` 查看。
@@ -218,8 +245,8 @@ RViz 的 Fixed Frame 设为 `map`，添加 Map 查看 grid，添加 PointCloud2 
 ## 终端参数、异常与恢复
 
 动态入口只输出本功能的配置，模块为 `[Dynamic/Input]`、`Prior`、`Difference`、
-`Projection`、`Publication`：输入/状态话题与三路超时、先验路径和点数、过滤与差分参数、
-高度带公式/二维范围/分辨率/行列/闭运算、实际启用的话题/调试开关/QoS。
+`Projection`、`Publication`：输入/状态话题与三路超时、先验加载或跳过状态、差分开关、过滤与差分参数、
+高度带公式/二维范围/分辨率/行列/默认值 0/闭运算、实际启用的话题/调试开关/QoS。
 不打印建图参数摘要，不打印 ROG-Map 的常规配置、初始化成功和清图信息。
 地图配置的 C++ `routine_output_enabled` 默认为 true，仅动态入口设为 false，按实例传递至
 概率、膨胀、计数、ESDF 和 frontier 层（含 ESDF 常规耗时打印）；原三维入口保持输出，不重定向 stdout/stderr，
@@ -271,13 +298,16 @@ ROS 自身基础设施及第三方库的真实错误输出不通过全局重定�
 图的 6×6 m 范围不等于全范围都有传感器观测。扫描末单 IMU 原点近似可能错误清空；本轮未修正。
 
 当前测试源码：`test_dynamic_obstacles.cpp` 覆盖静态/新增/噪声/小簇、重复体素、空差分、
-当前回波零值、负偏移、升降、闭区间边界、二维索引、形态学及原始层过期。
+默认空闲、无二维历史、关闭差分无先验、负偏移、升降、闭区间边界、二维索引、形态学及原始层过期。
 `test_dynamic_pipeline.py` 使用独立命名空间合成数据，覆盖输出契约、俯仰横滚不旋转高度带、
 冻结位姿、定位失信、版本切换、断流、时间回退、坏状态、发布者重启及门控后无旧结果发布。
 `test_dynamic_defaults.py` 使用安装目录的 input/mapping/visualization 配置与文件配置的高度，
 验证继承 stride=2/fading=5 s、原射线和 ESDF、非方形范围跟随、调试开关前后图一致，
-以及关闭调试仍保留门控；ROS 测试使用 float64 和 float32 XYZ 先验。
-`test_dynamic_config.py` 验证未配置高度、缺失/错误 PCD、旧尺寸参数及非整数格数以 ERROR 退出。
+自定义话题结果一致，以及关闭调试仍保留门控；ROS 测试使用 float64 和 float32 XYZ 先验。
+`test_dynamic_disabled_pipeline.py` 通过实际 launch 入口复用整套门控契约，确认关闭差分时
+不存在的先验资源包不影响启动，障碍云为空、二维图全 free。
+`test_dynamic_config.py` 验证未配置高度、缺失/错误 PCD、旧尺寸参数及非整数格数以 ERROR 退出，
+并覆盖空/非法话题及最终名称冲突（包括 ROS remap 后冲突）。
 ROS 管线还检查首次初始化静默、明确 LOST、运行后失信/状态断流、ERROR 周期内去重、
 原 WARN 场景静默、绿色复位、仅实际出图后统一恢复、窗口重定位先暂停再提交的行为。
 核心测试检查实例级常规输出开关不影响更新，且原入口默认输出仍保留。日志断言读取实际终端输出，保留原始 ANSI 复位序列。
@@ -285,9 +315,9 @@ ROS 管线还检查首次初始化静默、明确 LOST、运行后失信/状态�
 
 | 验证项目 | 当前记录 |
 |---|---|
-| Release 隔离编译 | 2026-12-09 通过；Humble / GCC 11.4.0，限制并行度 2 |
-| 新核心与 ROS 合成测试 | 2026-12-09 通过；动态核心 9 个用例及 3 个动态 ROS 测试目标；ROS_DOMAIN_ID=184，ROS_LOCALHOST_ONLY=1 |
-| 原地图、TF、fading、地形回归 | 2026-12-09 全部通过；全包 11 个 CTest 目标通过，colcon 汇总 51 项、0 错误/失败/跳过 |
+| Release 隔离编译 | 2026-12-10 通过；Humble / GCC 11.4.0，限制并行度 2 |
+| 新核心与 ROS 合成测试 | 2026-12-10 通过；动态核心 11 个用例及 4 个动态 ROS 测试目标；ROS_DOMAIN_ID=184，ROS_LOCALHOST_ONLY=1 |
+| 原地图、TF、fading、地形回归 | 2026-12-10 全部通过；全包 12 个 CTest 目标通过，colcon 汇总 55 项、0 错误/失败/跳过 |
 | 相同输入与冻结参数的真实回放 | 未执行；需记录数据版本、配置、误检、漏检、拖影、端到端延迟 |
 | 全局先验版本与实机运行配置核对 | 未执行；启动前由部署者核对 |
 | 性能与资源测量 | 未执行；完整窗口遍历和全局 KD-tree 尚无性能承诺 |
@@ -308,7 +338,7 @@ ROS_DOMAIN_ID=184 ROS_LOCALHOST_ONLY=1 ROS_LOG_DIR=/tmp/ly-perception-regression
   --base-paths src/perception --packages-select ly_sensing \
   --build-base build/perception --install-base install/perception \
   --event-handlers console_direct+ --ctest-args --output-on-failure
-colcon test-result --test-result-base build/perception --verbose
+colcon --log-base log/perception test-result --test-result-base build/perception --verbose
 ```
 
 本轮保留上游头文件已有 unused 参数/函数告警，没有全局压制。
@@ -326,3 +356,14 @@ Keep Last 1 由发布器显式构造，不使用端点 depth=0 推断实际历�
 仅成功出图后统一绿色恢复。保留用户已有 YAML 路径、高度等设置，测试使用独立临时参数文件。
 非法配置测试通过 keep_alive 保持测试生命周期，避免预期退出被误判为测试提前结束；
 首帧发布提示单独计数，即使首帧前发生 ERROR 也恰好提示一次。
+
+2026-12-10 差分与二维接口调整：新增默认开启的 difference_enabled；关闭后保留结构过滤，
+先验资源不解析、不加载；二维每轮默认 0，仅障碍为 100。输出话题改为 visualization 文件配置，
+支持相对/绝对/私有名称和 remap，并检查启用输出名称冲突。
+体素柱分类尚未实现；核心移除 observed 参数，分开过滤、分类及投影。
+本轮 Release 隔离构建通过；12 个 CTest 目标通过（60.34 s），colcon 汇总 55 项、零错误/失败/跳过。
+涵盖关闭差分时缺失先验资源包的实际 launch、自定义三种形式输出名称的结果一致、
+非法/重复话题及 remap 冲突，以及两种差分状态下相同的定位门控和失效恢复契约。
+首次回归的开启分支测试入口签名不符合 launch_testing 约定，改为无参入口后全包回归通过。
+保留当前 YAML 中的 package:// 路径、高度和调试开关；未修改 planner。
+真实回放、性能测量及硬件实测未执行。

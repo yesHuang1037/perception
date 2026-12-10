@@ -1,6 +1,6 @@
 # ly_sensing：激光雷达局部三维感知
 
-`ly_sensing` 从 ROG-Map 的 ROS 1 核心迁移而来。它接收**已配准的激光雷达点云**与**跟踪参考帧的里程计位姿**，维护局部三维占据图和障碍物膨胀图，可选输出 frontier、ESDF 和局部 2.5D 地形。ROS 节点使用上游 TF 转换输入和输出，但不发布 TF 或里程计，不做点云配准、去畸变或导航规划。原三维入口不加载先验；新增的显式动态入口在包内加载全局 PCD，输出三维先验差分与二维增量占据图，详见 [动态障碍方案与实施记录](docs/dynamic_obstacles.md)。
+`ly_sensing` 从 ROG-Map 的 ROS 1 核心迁移而来。它接收**已配准的激光雷达点云**与**跟踪参考帧的里程计位姿**，维护局部三维占据图和障碍物膨胀图，可选输出 frontier、ESDF 和局部 2.5D 地形。ROS 节点使用上游 TF 转换输入和输出，但不发布 TF 或里程计，不做点云配准、去畸变或导航规划。原三维入口不加载先验；新增的显式动态入口可在包内加载全局 PCD，输出三维先验差分与二维增量占据图，详见 [动态障碍方案与实施记录](docs/dynamic_obstacles.md)。
 
 ## 1. 构建与启动
 
@@ -34,25 +34,29 @@ ros2 launch ly_sensing ly_sensing.launch.py
 
 ### 动态障碍显式入口
 
-先在 `config/dynamic_obstacles.yaml` 或其外部副本中填写 `dynamic.prior_pcd` 全局 PCD
-绝对路径、`z_min_offset_m` 和 `z_max_offset_m`。两个高度偏移默认 `.nan`，未配置会以
+先在 `config/dynamic_obstacles.yaml` 或其外部副本中填写 `z_min_offset_m` 和 `z_max_offset_m`。
+`dynamic.difference_enabled` 默认 true，开启时还需配置 `dynamic.prior_pcd` 全局 PCD，
+支持绝对路径及 launch 解析的 `package://包名/相对路径`；关闭时不解析或加载先验。两个高度偏移默认 `.nan`，未配置会以
 ERROR 停止启动；它们是相对 IMU 全局 Z 的 map-Z 偏移，允许负数，不是离地高度。
 
 ```bash
 ros2 launch ly_sensing dynamic_obstacles.launch.py dynamic_config:=/absolute/path/to/dynamic.yaml
 ```
 
+路径可为绝对路径或 `package://包名/相对路径`；launch 将 URI 解析为已安装资源的绝对路径。
 仅通过文件配置路径和高度；launch 不再提供 `prior_pcd`、`z_min_offset`、`z_max_offset` 参数。
 加载 input → mapping → visualization → dynamic 四份参数文件，均可用对应的
 `*_config` 参数替换。动态文件只保存新增参数，不重复覆盖建图与可视化参数。
 输入为定位输出的 map 系完整配准云、map 系 IMU 三维里程计和可信定位状态。
-处理顺序为原 ROG-Map → 原始占据空间降噪 → 全局先验差分 → 随 IMU 高度移动的高度带 →
+处理顺序为原 ROG-Map → 原始占据空间降噪 → 障碍判定（当前为可选全局先验差分）→ 随 IMU 高度移动的高度带 →
 二维投影与一次 3×3 方形核闭运算（先膨胀后腐蚀，再并回原障碍种子）。
 
 建图继承 mapping 的 5 cm、抽样步长 **2**、逐帧批次 **1** 和 fading **5 秒**；本入口不暗中调参。
 二维 XY 全长读取 `visualization.range` 的 XY，默认 6×6 m、5 cm、120×120；Z 分量不控制高度带。
 二维图每轮重建，无额外二维历史。`difference_distance_m` 默认 0.10 m，稳定体素中心到最近
 先验点距离严格大于该阈值才作为新增障碍，包括新增后静止的物体。
+关闭差分后继续建图及空间过滤，结构云保留，障碍云为空，有效输入成功处理后的二维图全部为 free。
+体素柱分类尚未实现；核心已分开空间过滤、差分判定和二维投影，供后续接入。
 
 默认仅创建 `~/dynamic/grid` 业务发布器。`dynamic.publish_debug_topics: true` 还会创建
 `~/dynamic/structured_cloud`、`~/dynamic/obstacle_cloud` 和 `~/dynamic/status`；开关只读，修改后重启。
@@ -61,17 +65,30 @@ ros2 launch ly_sensing dynamic_obstacles.launch.py dynamic_config:=/absolute/pat
 
 | 输出话题 | 显示内容与具体作用 |
 |---|---|
-| `~/dynamic/grid` | 二维新增障碍增量图：`100` 为新增障碍及闭运算补出的障碍，`0` 为本帧回波支持的先验匹配格，`-1` 为未知。用于观察所选高度带内新增障碍的 XY 分布；RViz 使用 Map 显示。 |
+| `~/dynamic/grid` | 二维新增障碍增量图：`100` 为新增障碍及闭运算补出的障碍，其他格默认 `0`，不输出 `-1`。用于观察所选高度带内新增障碍的 XY 分布；RViz 使用 Map 显示。 |
 | `~/dynamic/structured_cloud` | 原始占据层经过 26 邻域小簇过滤后的体素中心，包含静态结构和新增障碍。用于检查建图及空间降噪效果；RViz 使用 PointCloud2 显示。 |
-| `~/dynamic/obstacle_cloud` | 稳定体素中心中，到先验最近点距离超过阈值的三维点。用于检查新增障碍差分结果，包括新增后静止的物体；RViz 使用 PointCloud2 显示。 |
+| `~/dynamic/obstacle_cloud` | 稳定体素中心中，到先验最近点距离超过阈值的三维点。用于检查新增障碍差分结果，包括新增后静止的物体；关闭差分时为空。RViz 使用 PointCloud2 显示。 |
 | `~/dynamic/status` | 文本状态：结果有效性、最近结果时间、处理代次和内部状态原因。用于判断暂停、恢复及结果新鲜度；通过 `ros2 topic echo` 查看，不显示几何内容。 |
 
 两份调试点云都保留局部地图的全高度，尚未执行二维高度带筛选或形态学处理，
 因此高处差分点可能出现在障碍云中而不出现在二维图中。
-二维图每轮从全未知重建；只有当前回波支持的稳定先验匹配格才置 `0`，
-不会把射线路径或未检出障碍的所有区域自动填成 free，也不累计二维 free 历史。
-`~/dynamic/grid` 是增量层，不能代替静态 `/map`；`0` 只表示当前回波支持的先验匹配，
-未知为 `-1`，新增/形态学障碍为 `100`。原入口和地形实现、测试保留，地形默认关闭。
+二维图每轮从全 `0` 重建，障碍覆盖为 `100`，无二维历史。
+`0` 表示本增量层未标记障碍，包括没有回波的区域，不表示已观测或保证可通行；
+不能代替静态 `/map`，也不改变原三维地图的未知语义。原入口和地形实现、测试保留，地形默认关闭。
+
+在 `config/visualization.yaml` 或其外部副本中修改以下参数即可更改最终输出话题，重启生效：
+
+```yaml
+visualization:
+  topics:
+    dynamic_grid: "~/dynamic/grid" # 可改为 /local_costmap
+    dynamic_structured_cloud: "~/dynamic/structured_cloud"
+    dynamic_obstacle_cloud: "~/dynamic/obstacle_cloud"
+    dynamic_status: "~/dynamic/status"
+```
+
+支持绝对、相对和 `~` 私有名称，正常 ROS remap 仍生效；话题名须合法非空，
+启用输出解析后不得重名。修改话题名不改变消息内容、坐标系或 QoS。
 
 动态入口只展示本功能的输入／门控、先验、差分、投影和发布配置，青色模块标题、绿色初始化通过。
 初始化完成和首帧发布分别只提示一次。

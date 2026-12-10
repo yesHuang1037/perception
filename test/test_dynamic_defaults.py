@@ -40,14 +40,18 @@ def generate_test_description():
     dynamic = dynamic_config['/**']['ros__parameters']['dynamic']
     dynamic.update(prior_pcd=str(prior), z_min_offset_m=-0.25, z_max_offset_m=0.25)
     nodes = []
-    for name in ('default', 'debug'):
+    for name in ('default', 'debug', 'renamed'):
         path = base / f'{name}.yaml'
-        dynamic['publish_debug_topics'] = name == 'debug'
+        dynamic['publish_debug_topics'] = name != 'default'
         path.write_text(yaml.safe_dump(dynamic_config))
         # Non-square range and deliberately irrelevant Z detect both dimension mistakes.
         vis = base / f'{name}-vis.yaml'
         visualization = yaml.safe_load((config / 'visualization.yaml').read_text())
         visualization['/**']['ros__parameters']['visualization']['range'] = [4.0, 5.0, 0.01]
+        if name == 'renamed':
+            visualization['/**']['ros__parameters']['visualization']['topics'].update(
+                dynamic_grid='local_grid', dynamic_structured_cloud='~/stable',
+                dynamic_obstacle_cloud=f'{NS}/obstacles', dynamic_status=f'{NS}/health')
         vis.write_text(yaml.safe_dump(visualization))
         params = [str(config / 'input.yaml'), str(config / 'mapping.yaml'), str(vis), str(path),
                   {'input.cloud_topic': f'{NS}/cloud', 'input.odom_topic': f'{NS}/odom',
@@ -72,12 +76,18 @@ class TestDefaults(unittest.TestCase):
         cloud_pub = driver.create_publisher(PointCloud2, 'cloud', 10)
         odom_pub = driver.create_publisher(Odometry, 'odom', 10)
         state_pub = driver.create_publisher(String, 'state', 10)
-        grids = {name: [] for name in ('default', 'debug')}
+        grids = {name: [] for name in ('default', 'debug', 'renamed')}
         for name in grids:
-            driver.create_subscription(OccupancyGrid, f'{name}/dynamic/grid', grids[name].append, 10)
+            topic = 'local_grid' if name == 'renamed' else f'{name}/dynamic/grid'
+            driver.create_subscription(OccupancyGrid, topic, grids[name].append, 10)
         obstacles, statuses = [], []
         driver.create_subscription(PointCloud2, 'debug/dynamic/obstacle_cloud', obstacles.append, 10)
         driver.create_subscription(String, 'debug/dynamic/status', statuses.append, 10)
+
+        renamed = {key: [] for key in ('structured', 'obstacles', 'status')}
+        driver.create_subscription(PointCloud2, 'renamed/stable', renamed['structured'].append, 10)
+        driver.create_subscription(PointCloud2, 'obstacles', renamed['obstacles'].append, 10)
+        driver.create_subscription(String, 'health', renamed['status'].append, 10)
 
         def spin(duration=.1):
             end = time.monotonic() + duration
@@ -90,7 +100,7 @@ class TestDefaults(unittest.TestCase):
                 rclpy.spin_once(driver, timeout_sec=.01)
             self.assertTrue(predicate())
 
-        wait(lambda: all(p.get_subscription_count() == 2 for p in (cloud_pub, odom_pub, state_pub)))
+        wait(lambda: all(p.get_subscription_count() == 3 for p in (cloud_pub, odom_pub, state_pub)))
         for name in grids:
             client = driver.create_client(GetParameters, f'{name}/get_parameters')
             self.assertTrue(client.wait_for_service(timeout_sec=5))
@@ -104,7 +114,7 @@ class TestDefaults(unittest.TestCase):
         for name in grids:
             for topic in ('grid', 'structured_cloud', 'obstacle_cloud', 'status'):
                 self.assertEqual(driver.count_publishers(f'{NS}/{name}/dynamic/{topic}'),
-                                 int(name == 'debug' or topic == 'grid'))
+                                 int(name != 'renamed' and (name == 'debug' or topic == 'grid')))
         self.assertGreater(driver.count_publishers('/rosout'), 0)
         state_pub.publish(String(data=json.dumps(dict(trusted=True, has_map=True, stamp_ns=100_000_000_000,
             runtime_generation=1, epoch=1, state_generation=1, pose_revision=1))))
@@ -127,7 +137,7 @@ class TestDefaults(unittest.TestCase):
         odom.pose.pose.orientation.w = 1.0
         cloud_pub.publish(cloud)
         odom_pub.publish(odom)
-        wait(lambda: all(grids.values()) and obstacles)
+        wait(lambda: all(grids.values()) and obstacles and all(renamed.values()))
         for results in grids.values():
             self.assertEqual((results[-1].info.width, results[-1].info.height), (80, 100))
             self.assertAlmostEqual(results[-1].info.resolution, .05)
@@ -135,6 +145,9 @@ class TestDefaults(unittest.TestCase):
             self.assertIn(0, results[-1].data)
             self.assertEqual(results[-1].header.stamp, Time(sec=100))
         self.assertEqual(grids['default'][-1], grids['debug'][-1])
+        self.assertEqual(grids['default'][-1], grids['renamed'][-1])
+        self.assertEqual(renamed['obstacles'][-1], obstacles[-1])
+        self.assertEqual(renamed['structured'][-1].width, 6)
         self.assertEqual(obstacles[-1].width, 3)
         # Debug off must retain the gate and stop producing grids on untrusted state.
         counts = {name: len(values) for name, values in grids.items()}

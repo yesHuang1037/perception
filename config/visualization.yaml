@@ -7,7 +7,11 @@
       range: [6.0, 6.0, 4.0]            # 跟踪参考帧附近的显示盒 XYZ 全长（m），裁剪到地图范围
       publish_unknown: false              # 开启未知输出；inf_unk 还要求 map.inflation.unknown_enabled
       esdf_slice_offset_z: 0.0           # ESDF 显示切片相对跟踪参考位置的高度偏移（m）
-      topics:                             # 默认通过 ~ 展开到 /ly_sensing/map/...
+      topics:                             # ~ 随节点名展开；可改为绝对或相对话题名
+        dynamic_grid: "~/dynamic/grid"
+        dynamic_structured_cloud: "~/dynamic/structured_cloud"
+        dynamic_obstacle_cloud: "~/dynamic/obstacle_cloud"
+        dynamic_status: "~/dynamic/status"
         occ: "~/map/occ"
         inf_occ: "~/map/inf_occ"
         unk: "~/map/unk"

@@ -2,8 +2,9 @@
   ros__parameters:
     # 只保存动态功能新增参数；建图和显示范围从各自配置文件读取。
     dynamic:
+      difference_enabled: true # false：跳过先验差分，暂不标障碍；二维输出全 free
       state_topic: "/ly_localization/state" # 定位可信度与版本门控，始终订阅
-      prior_pcd: "/home/hustlyrm/ly_navigation/src/ly_localization/maps/inside_test/map/map.pcd"  # 必填：与定位同坐标、同版本的全局 PCD 绝对路径
+      prior_pcd: "package://ly_localization/maps/inside_test/map/map.pcd"  # 差分开启时必填：与定位同坐标、同版本的全局 PCD 路径；launch 支持 package:// URI
       # map-Z 相对 IMU 全局高度的偏移（m），不是离地高度，也不随 IMU 姿态倾斜。
       # 必须在文件中填写有限数值，下限 < 上限；允许负值，.nan 表示尚未配置。
       z_min_offset_m: -0.50

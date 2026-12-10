@@ -52,13 +52,13 @@ TEST(Dynamic, StaticMatchAddedObstacleAndNoiseInOnePass) {
     auto occupied = prior;
     occupied += cloud({{1.125, 1.125, 0.125}, {1.375, 1.125, 0.125}, {1.625, 1.125, 0.125},
                        {-1.125, 1.125, 0.125}, {-1.375, 1.125, 0.125}, {2.125, 2.125, 0.125}});
-    const auto result = DynamicObstacles(config(), prior).process(occupied, occupied, Vec3::Zero());
+    const auto result = DynamicObstacles(config(), prior).process(occupied, Vec3::Zero());
     EXPECT_EQ(result.structured.size(), 6U);
     EXPECT_EQ(result.obstacles.size(), 3U);
     EXPECT_EQ(cell(result.grid, 0.125, 0.125), 0);
     EXPECT_EQ(cell(result.grid, 1.125, 1.125), 100);
-    EXPECT_EQ(cell(result.grid, -1.125, 1.125), -1);
-    EXPECT_EQ(cell(result.grid, 2.125, 2.125), -1);
+    EXPECT_EQ(cell(result.grid, -1.125, 1.125), 0);
+    EXPECT_EQ(cell(result.grid, 2.125, 2.125), 0);
 }
 
 TEST(Dynamic, TwentySixNeighborsAndDistinctVoxels) {
@@ -67,19 +67,19 @@ TEST(Dynamic, TwentySixNeighborsAndDistinctVoxels) {
     auto duplicate = cloud({p[0].getVector3fMap().cast<double>()});
     duplicate += duplicate; duplicate += duplicate;
     DynamicObstacles core(config(), p);
-    EXPECT_TRUE(core.process(duplicate, duplicate, Vec3::Zero()).structured.empty());
-    EXPECT_EQ(core.process(p, p, Vec3::Zero()).structured.size(), 3U);
+    EXPECT_TRUE(core.process(duplicate, Vec3::Zero()).structured.empty());
+    EXPECT_EQ(core.process(p, Vec3::Zero()).structured.size(), 3U);
 }
 
-TEST(Dynamic, EmptyDifferenceIsCurrentAndUnobservedColumnsRemainUnknown) {
+TEST(Dynamic, EmptyDifferenceAndUnobservedColumnsAreFree) {
     const auto p = cloud({{0.125, 0.125, 0.125}, {0.375, 0.125, 0.125}, {0.625, 0.125, 0.125}});
     DynamicObstacles core(config(), p);
-    auto out = core.process(p, cloud({{0.126, 0.126, 0.126}}), Vec3::Zero());
+    auto out = core.process(p, Vec3::Zero());
     EXPECT_TRUE(out.obstacles.empty());
     EXPECT_EQ(cell(out.grid, 0.125, 0.125), 0);
-    EXPECT_EQ(cell(out.grid, 0.375, 0.125), -1);
-    out = core.process({}, p, Vec3::Zero());
-    EXPECT_TRUE(std::all_of(out.grid.cells.begin(), out.grid.cells.end(), [](int8_t v) { return v == -1; }));
+    EXPECT_EQ(cell(out.grid, 0.375, 0.125), 0);
+    out = core.process({}, Vec3::Zero());
+    EXPECT_TRUE(std::all_of(out.grid.cells.begin(), out.grid.cells.end(), [](int8_t v) { return v == 0; }));
 }
 
 TEST(Dynamic, NegativeOffsetsMovingHeightAndClosedVoxelBoundary) {
@@ -87,19 +87,19 @@ TEST(Dynamic, NegativeOffsetsMovingHeightAndClosedVoxelBoundary) {
     c.z_min_offset_m = -0.5; c.z_max_offset_m = -0.25;
     const auto p = cloud({{0.125, 0.125, 0.125}}); // 高度区间 [0, .25]
     DynamicObstacles core(c, cloud({{5.125, 0.125, 0.125}}));
-    EXPECT_EQ(cell(core.process(p, p, {0, 0, 0.25}).grid, 0.125, 0.125), 100); // 上界=0
-    EXPECT_EQ(cell(core.process(p, p, {0, 0, 0.75}).grid, 0.125, 0.125), 100); // 下界=.25
-    const auto out = core.process(p, p, {0, 0, 0.751});
-    EXPECT_EQ(cell(out.grid, 0.125, 0.125), -1);
+    EXPECT_EQ(cell(core.process(p, {0, 0, 0.25}).grid, 0.125, 0.125), 100); // 上界=0
+    EXPECT_EQ(cell(core.process(p, {0, 0, 0.75}).grid, 0.125, 0.125), 100); // 下界=.25
+    const auto out = core.process(p, {0, 0, 0.751});
+    EXPECT_EQ(cell(out.grid, 0.125, 0.125), 0);
     EXPECT_EQ(out.obstacles.size(), 1U); // 三维差分不按高度裁剪
 }
 
-TEST(Dynamic, ClosingFillsGapPreservesBorderAndOverridesStaticSupport) {
+TEST(Dynamic, ClosingFillsGapPreservesBorderAndOverridesFree) {
     auto c = config(); c.closing_enabled = true; c.min_cluster_voxels = 1;
     const auto prior = cloud({{0.375, 0.125, 0.125}});
     const auto p = cloud({{0.125, 0.125, 0.125}, {0.375, 0.125, 0.125}, {0.625, 0.125, 0.125},
                           {-2.875, -2.875, 0.125}});
-    const auto out = DynamicObstacles(c, prior).process(p, p, Vec3::Zero());
+    const auto out = DynamicObstacles(c, prior).process(p, Vec3::Zero());
     EXPECT_EQ(cell(out.grid, 0.375, 0.125), 100);
     EXPECT_EQ(cell(out.grid, -2.875, -2.875), 100);
     EXPECT_EQ(out.grid.width, 24U);
@@ -129,15 +129,15 @@ TEST(Dynamic, StrictDistanceThresholdDefaultGeometryAndObstacleColumnPriority) {
     auto c = config(); c.min_cluster_voxels = 1; c.difference_distance_m = 0.125;
     const auto prior = cloud({{0.125, 0.125, 0.125}});
     const auto exact = cloud({{0.25, 0.125, 0.125}});
-    EXPECT_TRUE(DynamicObstacles(c, prior).process(exact, exact, Vec3::Zero()).obstacles.empty());
+    EXPECT_TRUE(DynamicObstacles(c, prior).process(exact, Vec3::Zero()).obstacles.empty());
     const auto outside = cloud({{0.251, 0.125, 0.125}});
-    EXPECT_EQ(DynamicObstacles(c, prior).process(outside, outside, Vec3::Zero()).obstacles.size(), 1U);
+    EXPECT_EQ(DynamicObstacles(c, prior).process(outside, Vec3::Zero()).obstacles.size(), 1U);
     const auto column = cloud({{0.125, 0.125, 0.125}, {0.125, 0.125, 0.375}});
-    EXPECT_EQ(cell(DynamicObstacles(c, prior).process(column, column, Vec3::Zero()).grid,
+    EXPECT_EQ(cell(DynamicObstacles(c, prior).process(column, Vec3::Zero()).grid,
         0.125, 0.125), 100);
     DynamicConfig defaults;
     defaults.z_min_offset_m = -0.25; defaults.z_max_offset_m = 0.25;
-    const auto grid = DynamicObstacles(defaults, prior).process({}, {}, {-0.01, 0, 0}).grid;
+    const auto grid = DynamicObstacles(defaults, prior).process({}, {-0.01, 0, 0}).grid;
     EXPECT_EQ(grid.width, 120U);
     EXPECT_EQ(grid.height, 120U);
     EXPECT_NEAR(grid.origin_x, -3.05, 1e-9);
@@ -177,4 +177,27 @@ TEST(Dynamic, RoutineOutputIsPerInstanceAndDoesNotChangeMapResults) {
     EXPECT_FLOAT_EQ(quiet_centers[0].x, original_centers[0].x);
     EXPECT_FLOAT_EQ(quiet_centers[0].y, original_centers[0].y);
     EXPECT_FLOAT_EQ(quiet_centers[0].z, original_centers[0].z);
+}
+
+TEST(Dynamic, DisabledDifferenceNeedsNoPriorAndKeepsStructure) {
+    auto c = config();
+    EXPECT_TRUE(c.difference_enabled);
+    c.difference_enabled = false;
+    const auto p = cloud({{0.125, 0.125, 0.125}, {0.375, 0.125, 0.125}, {0.625, 0.125, 0.125},
+                          {2.125, 2.125, 0.125}});
+    const auto out = DynamicObstacles(c).process(p, Vec3::Zero());
+    EXPECT_EQ(out.structured.size(), 3U);
+    EXPECT_TRUE(out.obstacles.empty());
+    EXPECT_TRUE(std::all_of(out.grid.cells.begin(), out.grid.cells.end(), [](int8_t v) { return v == 0; }));
+    auto invalid = p; invalid[0].z = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_NO_THROW(DynamicObstacles(c, invalid)); // 关闭时先验不参与处理。
+    EXPECT_THROW(DynamicObstacles(c).process(invalid, Vec3::Zero()), std::invalid_argument);
+}
+
+TEST(Dynamic, GridHasNoTwoDimensionalObstacleHistory) {
+    auto c = config(); c.min_cluster_voxels = 1;
+    const auto prior = cloud({{0.125, 0.125, 0.125}});
+    DynamicObstacles core(c, prior);
+    EXPECT_EQ(cell(core.process(cloud({{1.125, 0.125, 0.125}}), Vec3::Zero()).grid, 1.125, 0.125), 100);
+    EXPECT_EQ(cell(core.process(prior, Vec3::Zero()).grid, 1.125, 0.125), 0);
 }

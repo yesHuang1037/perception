@@ -25,7 +25,7 @@ STATIC = [(0.625, 0.625, 0.125), (0.875, 0.625, 0.125), (1.125, 0.625, 0.125)]
 ADDED = [(1.125, 1.125, 0.125), (1.375, 1.125, 0.125), (1.625, 1.125, 0.125)]
 
 
-def generate_test_description():
+def create_test_description(difference_enabled=True):
     handle = tempfile.NamedTemporaryFile(mode='w', suffix='.pcd', delete=False)
     with handle:
         handle.write('VERSION .7\nFIELDS x y z\nSIZE 8 8 8\nTYPE F F F\nCOUNT 1 1 1\n'
@@ -47,10 +47,43 @@ def generate_test_description():
         'dynamic.grid_resolution_m': 0.25, 'dynamic.closing_enabled': False,
         'visualization.enabled': False, 'visualization.range': [6.0, 6.0, 4.0],
         'dynamic.publish_debug_topics': True,
+        'dynamic.difference_enabled': difference_enabled,
     }
+    if not difference_enabled:
+        # Exercise the actual launch path: disabled difference must not resolve this package.
+        import yaml
+        from pathlib import Path
+        from ament_index_python.packages import get_package_share_directory
+        from launch.actions import GroupAction, IncludeLaunchDescription
+        from launch.launch_description_sources import PythonLaunchDescriptionSource
+        from launch_ros.actions import PushRosNamespace
+        params['dynamic.prior_pcd'] = 'package://deliberately_missing_prior_package/map.pcd'
+        for key, topic in (('grid', 'grid'), ('structured_cloud', 'structured_cloud'),
+                           ('obstacle_cloud', 'obstacle_cloud'), ('status', 'status')):
+            params[f'visualization.topics.dynamic_{key}'] = f'{NS}/custom/{topic}'
+        file = tempfile.NamedTemporaryFile(mode='w', suffix='.yaml', delete=False)
+        with file:
+            nested = {}
+            for key, value in params.items():
+                fields = key.split('.')
+                node = nested
+                for field in fields[:-1]:
+                    node = node.setdefault(field, {})
+                node[fields[-1]] = value
+            yaml.safe_dump({'/**': {'ros__parameters': nested}}, file)
+        atexit.register(lambda: os.unlink(file.name) if os.path.exists(file.name) else None)
+        launch_path = Path(get_package_share_directory('ly_sensing')) / 'launch/dynamic_obstacles.launch.py'
+        entry = IncludeLaunchDescription(PythonLaunchDescriptionSource(str(launch_path)),
+                                        launch_arguments={'dynamic_config': file.name}.items())
+        return LaunchDescription([GroupAction([PushRosNamespace(NS), entry]),
+                                  launch_testing.actions.ReadyToTest()])
     node = Node(package='ly_sensing', executable='dynamic_obstacles_node', namespace=NS,
                 name='detector', parameters=[params], output='screen')
     return LaunchDescription([node, launch_testing.actions.ReadyToTest()])
+
+
+def generate_test_description():
+    return create_test_description()
 
 
 def stamp(ns):
@@ -62,6 +95,12 @@ def stamp_ns(value):
 
 
 class TestDynamicPipeline(unittest.TestCase):
+    difference_enabled = True
+
+    def output_topic(self, name):
+        prefix = 'detector/dynamic' if self.difference_enabled else 'custom'
+        return f'{NS}/{prefix}/{name}'
+
     def setUp(self):
         rclpy.init()
         self.addCleanup(rclpy.shutdown)
@@ -75,7 +114,7 @@ class TestDynamicPipeline(unittest.TestCase):
                                  (PointCloud2, 'structured_cloud', self.structured),
                                  (PointCloud2, 'obstacle_cloud', self.obstacles),
                                  (String, 'status', self.status)]:
-            self.driver.create_subscription(kind, f'detector/dynamic/{topic}', dest.append, 10)
+            self.driver.create_subscription(kind, self.output_topic(topic), dest.append, 10)
         self.t = 100_000_000_000
         self.version = 1
         self.state_fields = {}
@@ -171,14 +210,14 @@ class TestDynamicPipeline(unittest.TestCase):
         grid = self.result()
         self.assertTrue(self.valid())
         self.assertEqual(self.structured[-1].width, 6)
-        self.assertEqual(self.obstacles[-1].width, 3)
+        self.assertEqual(self.obstacles[-1].width, 3 if self.difference_enabled else 0)
         self.assertEqual(grid.header.frame_id, 'map')
         self.assertEqual((grid.info.width, grid.info.height), (24, 24))
-        self.assertEqual(set(grid.data), {-1, 0, 100})
+        self.assertEqual(set(grid.data), {0, 100} if self.difference_enabled else {0})
         self.assertEqual(self.structured[-1].header, self.obstacles[-1].header)
         self.assertEqual(self.structured[-1].header, grid.header)
         self.assertEqual(sum('[Dynamic/Output] 首帧' in m.msg for m in self.logs), 1)
-        infos = self.driver.get_publishers_info_by_topic(f'{NS}/detector/dynamic/grid')
+        infos = self.driver.get_publishers_info_by_topic(self.output_topic('grid'))
         self.assertEqual(infos[0].qos_profile.reliability, ReliabilityPolicy.RELIABLE)
         self.assertEqual(infos[0].qos_profile.durability, DurabilityPolicy.VOLATILE)
         # Fast DDS endpoint introspection reports depth=0 (unspecified) on Humble.
@@ -188,8 +227,8 @@ class TestDynamicPipeline(unittest.TestCase):
         tilted = self.result(quaternion=(0.5, 0.5, 0.5, 0.5))
         self.assertEqual(list(grid.data), list(tilted.data))
         high = self.result(z=1.125)
-        self.assertTrue(all(v == -1 for v in high.data))
-        self.assertEqual(self.obstacles[-1].width, 3)  # difference retains full height
+        self.assertTrue(all(v == 0 for v in high.data))
+        self.assertEqual(self.obstacles[-1].width, 3 if self.difference_enabled else 0)  # difference retains full height
 
         self.assertFalse(any('[Dynamic' in m.msg for m in self.logs[normal_start:]))
 

@@ -14,6 +14,7 @@
 #include <pcl/io/pcd_io.h>
 #include <pcl_conversions/pcl_conversions.h>
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp/expand_topic_or_service_name.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <yaml-cpp/yaml.h>
 
@@ -30,6 +31,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -174,6 +176,7 @@ public:
         config_.map.validateAndDerive();
         config_.map.routine_output_enabled = false;
         DynamicConfig c;
+        c.difference_enabled = parameter("dynamic.difference_enabled", true);
         c.voxel_resolution_m = config_.map.resolution;
         c.difference_distance_m = parameter("dynamic.difference_distance_m", 0.10);
         const auto minimum = parameter<int64_t>("dynamic.min_cluster_voxels", 3);
@@ -197,14 +200,32 @@ public:
         if (state_topic_.empty()) throw std::invalid_argument("dynamic.state_topic must not be empty");
         debug_topics_ = parameter("dynamic.publish_debug_topics", false);
         const auto prior_path = parameter<std::string>("dynamic.prior_pcd", "");
-        const auto prior = loadPrior(prior_path);
+        const auto prior = c.difference_enabled ? loadPrior(prior_path) : PointCloud{};
         dynamic_ = std::make_unique<DynamicObstacles>(c, prior);
         const auto qos = rclcpp::QoS(1).reliable().durability_volatile();
-        grid_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("~/dynamic/grid", qos);
+        const std::array<const char *, 4> keys{
+            "dynamic_grid", "dynamic_structured_cloud", "dynamic_obstacle_cloud", "dynamic_status"};
+        const std::array<const char *, 4> defaults{
+            "~/dynamic/grid", "~/dynamic/structured_cloud", "~/dynamic/obstacle_cloud", "~/dynamic/status"};
+        std::array<std::string, 4> topics;
+        std::set<std::string> enabled_topics;
+        for (size_t i = 0; i < topics.size(); ++i) {
+            const auto key = std::string("visualization.topics.") + keys[i];
+            topics[i] = parameter<std::string>(key, defaults[i]);
+            if (topics[i].empty()) throw std::invalid_argument(key + ": topic must not be empty");
+            // 展开校验名称，再按实际 remap 后的名称检查启用输出冲突。
+            rclcpp::expand_topic_or_service_name(topics[i], get_name(), get_namespace(), false);
+            if (i == 0 || debug_topics_) {
+                const auto resolved = get_node_topics_interface()->resolve_topic_name(topics[i]);
+                if (!enabled_topics.insert(resolved).second)
+                    throw std::invalid_argument(key + ": duplicate enabled output topic " + resolved);
+            }
+        }
+        grid_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>(topics[0], qos);
         if (debug_topics_) {
-            structured_pub_ = create_publisher<Cloud>("~/dynamic/structured_cloud", qos);
-            obstacles_pub_ = create_publisher<Cloud>("~/dynamic/obstacle_cloud", qos);
-            status_pub_ = create_publisher<Text>("~/dynamic/status", qos);
+            structured_pub_ = create_publisher<Cloud>(topics[1], qos);
+            obstacles_pub_ = create_publisher<Cloud>(topics[2], qos);
+            status_pub_ = create_publisher<Text>(topics[3], qos);
         }
         resetSync();
         const auto input_qos = rclcpp::SensorDataQoS().keep_last(config_.input.sync_queue_size);
@@ -473,15 +494,23 @@ private:
         RCLCPP_INFO(get_logger(), "[Dynamic/Input] timeout_sec=%.3f (cloud/odometry/state, steady clock)",
             timeout_sec_);
         RCLCPP_INFO(get_logger(), "\033[1;36m-- [Dynamic/Prior] --\033[0m");
-        RCLCPP_INFO(get_logger(), "[Dynamic/Prior] pcd=%s points=%zu; same coordinates/version as localization required",
-            prior_path.c_str(), prior_points);
+        if (c.difference_enabled) {
+            RCLCPP_INFO(get_logger(), "[Dynamic/Prior] loaded pcd=%s points=%zu; same coordinates/version as localization required",
+                prior_path.c_str(), prior_points);
+        } else {
+            RCLCPP_INFO(get_logger(), "[Dynamic/Prior] skipped (difference disabled; no PCD/index loaded)");
+        }
         RCLCPP_INFO(get_logger(), "\033[1;36m-- [Dynamic/Difference] --\033[0m");
-        RCLCPP_INFO(get_logger(), "[Dynamic/Difference] distance_m=%.3f (strictly greater); "
-            "connectivity=26 min_cluster_voxels=%zu", c.difference_distance_m, c.min_cluster_voxels);
+        RCLCPP_INFO(get_logger(), "[Dynamic/Difference] enabled=%s; connectivity=26 min_cluster_voxels=%zu",
+            c.difference_enabled ? "true" : "false", c.min_cluster_voxels);
+        if (c.difference_enabled)
+            RCLCPP_INFO(get_logger(), "[Dynamic/Difference] distance_m=%.3f (strictly greater)", c.difference_distance_m);
+        else
+            RCLCPP_INFO(get_logger(), "[Dynamic/Difference] no obstacle classification; grid is all free after valid commit");
         RCLCPP_INFO(get_logger(), "\033[1;36m-- [Dynamic/Projection] --\033[0m");
         RCLCPP_INFO(get_logger(), "[Dynamic/Projection] map-Z=[imu_map_z%+.3f, imu_map_z%+.3f] m; "
             "XY=%.3fx%.3f m from visualization.range, resolution=%.3f m, grid=%lldx%lld; "
-            "closing=%s (3x3 square, once, preserve seeds)", c.z_min_offset_m, c.z_max_offset_m,
+            "default_cell=0; closing=%s (3x3 square, once, preserve seeds)", c.z_min_offset_m, c.z_max_offset_m,
             c.size_x_m, c.size_y_m, c.grid_resolution_m,
             std::llround(c.size_x_m / c.grid_resolution_m), std::llround(c.size_y_m / c.grid_resolution_m),
             c.closing_enabled ? "true" : "false");
@@ -554,11 +583,7 @@ private:
                     }
                     continue;
                 }
-                PointCloud observed;
-                for (const auto & point : points)
-                    if (!config_.map.intensity_filter_en || (std::isfinite(point.intensity) &&
-                        point.intensity >= config_.map.intensity_thresh)) observed.push_back(point);
-                const auto result = dynamic_->process(map->occupiedCenters(), observed, tracking);
+                const auto result = dynamic_->process(map->occupiedCenters(), tracking);
                 // 版本检查与整轮发布持同一把锁；状态回调可在计算期间作废结果。
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (job->generation == generation_ && ready_ && freshLocked())

@@ -30,6 +30,8 @@ def generate_test_description():
     configured['/**']['ros__parameters']['dynamic'].update(z_min_offset_m=-0.2, z_max_offset_m=0.3)
     bad_pcd = copy.deepcopy(configured)
     bad_pcd['/**']['ros__parameters']['dynamic']['prior_pcd'] = str(base / 'missing.pcd')
+    no_difference = copy.deepcopy(configured)
+    no_difference['/**']['ros__parameters']['dynamic']['difference_enabled'] = False
     cases = [
         ('heights', text, {}, 'dynamic.z_min_offset_m/z_max_offset_m'),
         ('prior', configured, {}, 'dynamic.prior_pcd'),
@@ -37,13 +39,26 @@ def generate_test_description():
         ('dimensions', configured, {'dynamic.size_x_m': 6.0}, 'dynamic.size_x_m/size_y_m removed'),
         ('range', configured, {'visualization.range': [4.01, 5.0, 4.0]}, 'integer cell counts'),
     ]
+    for name, extra, message in (
+        ('empty_topic', {'visualization.topics.dynamic_grid': ''}, 'topic must not be empty'),
+        ('bad_topic', {'visualization.topics.dynamic_grid': '/bad topic'}, 'topic name'),
+        ('duplicate_topic', {'dynamic.publish_debug_topics': True,
+                             'visualization.topics.dynamic_grid': '~/same',
+                             'visualization.topics.dynamic_status': '~/same'}, 'duplicate enabled output topic'),
+    ):
+        cases.append((name, no_difference, extra, message))
+    cases.append(('remapped_collision', no_difference, {'dynamic.publish_debug_topics': True},
+                  'duplicate enabled output topic'))
     nodes = []
     for name, content, extra, _ in cases:
         path = base / f'{name}.yaml'
         path.write_text(yaml.safe_dump(content))
         nodes.append(Node(package='ly_sensing', executable='dynamic_obstacles_node',
                           namespace='/dynamic_config_test', name=name,
-                          parameters=[*common, str(path), extra], output='screen'))
+                          parameters=[*common, str(path), extra], output='screen',
+                          remappings=[('~/dynamic/grid', '~/collision'),
+                                      ('~/dynamic/status', '~/collision')]
+                          if name == 'remapped_collision' else []))
     return LaunchDescription([*nodes, launch_testing.actions.ReadyToTest()]), {
         'cases': [(n, case[3]) for n, case in zip(nodes, cases)]}
 

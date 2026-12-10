@@ -1,5 +1,5 @@
 /** @file dynamic_obstacles.hpp
- *  @brief 全局先验差分、占据结构过滤与随跟踪高度移动的二维增量图。
+ *  @brief 占据结构过滤、可选先验差分与随跟踪高度移动的二维增量图。
  */
 #pragma once
 
@@ -23,6 +23,7 @@ struct DynamicConfig {
     double z_min_offset_m{std::numeric_limits<double>::quiet_NaN()};
     double z_max_offset_m{std::numeric_limits<double>::quiet_NaN()};
     bool closing_enabled{true};
+    bool difference_enabled{true};
     void validate() const;
 };
 
@@ -40,16 +41,15 @@ struct DynamicResult {
 
 class DynamicObstacles final {
 public:
-    /// prior 的有限 XYZ 已在 map 系；复制保存，不保留外部可变对象。
-    DynamicObstacles(DynamicConfig config, const PointCloud & prior);
+    /// 开启差分时 prior 必须为 map 系有限非空 XYZ；关闭时忽略 prior，不构建索引。
+    DynamicObstacles(DynamicConfig config, const PointCloud & prior = {});
     ~DynamicObstacles();
     DynamicObstacles(const DynamicObstacles &) = delete;
     DynamicObstacles & operator=(const DynamicObstacles &) = delete;
 
-    /// occupied 为原始占据体素中心；observed 是本帧完整有效输入，供零值证据使用。
-    /// tracking 仅取 map 系 XYZ，不使用机体姿态；调用方串行执行。
-    DynamicResult process(const PointCloud & occupied, const PointCloud & observed,
-        const Vec3 & tracking) const;
+    /// occupied 为原始占据体素中心；tracking 仅取 map 系 XYZ，不使用机体姿态。
+    /// 每轮默认 0，障碍为 100；关闭差分时尚无占据判定，输出全 0。调用方串行执行。
+    DynamicResult process(const PointCloud & occupied, const Vec3 & tracking) const;
 
 private:
     struct Impl;
