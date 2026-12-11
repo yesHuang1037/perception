@@ -1,6 +1,5 @@
 #include "cloud_conversion.hpp"
 #include "parameters.hpp"
-#include "terrain_cloud.hpp"
 #include "visualization.hpp"
 
 #include <builtin_interfaces/msg/time.hpp>
@@ -16,6 +15,8 @@
 #include <tf2_ros/transform_listener.h>
 
 #include <chrono>
+#include <cstdint>
+#include <string>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -54,10 +55,6 @@ public:
           return std::chrono::nanoseconds(ns);
       }), visualization_(*this, config_),
       tf_buffer_(get_clock()), tf_listener_(tf_buffer_, this, true) {
-        if (config_.terrain) {
-            terrain_.emplace(*config_.terrain);
-            terrain_pub_ = create_publisher<Cloud>("~/terrain/grid", rclcpp::SensorDataQoS().keep_last(1));
-        }
         SyncPolicy policy(config_.input.sync_queue_size);
         policy.setMaxIntervalDuration(rclcpp::Duration::from_seconds(config_.input.sync_max_delay_sec));
         sync_ = std::make_unique<message_filters::Synchronizer<SyncPolicy>>(policy);
@@ -93,7 +90,9 @@ public:
         }
         if (config_.map.fading_en) {
             fading_timer_ = rclcpp::create_timer(this, get_clock(),
-                rclcpp::Duration::from_seconds(0.1), [this]() { map_.expireObstacles(); });
+                rclcpp::Duration::from_seconds(0.1), [this]() {
+                    map_.expireObstacles();
+                });
         }
 
         RCLCPP_INFO(get_logger(), "Waiting for %s and %s (tracking='%s', lidar='%s', max delta %.3f s); "
@@ -146,8 +145,14 @@ private:
                 rclcpp::Duration::from_seconds(timeout_sec));
             const auto & p = tf.transform.translation;
             const auto & q = tf.transform.rotation;
+            const Eigen::Quaterniond rotation(q.w, q.x, q.y, q.z);
+            if (!std::isfinite(rotation.norm()) || rotation.norm() < 1e-9) {
+                RCLCPP_WARN_THROTTLE(get_logger(), diagnostic_clock_, 5000,
+                    "%s: invalid TF quaternion", context);
+                return std::nullopt;
+            }
             Eigen::Isometry3d transform = Eigen::Isometry3d::Identity();
-            transform.linear() = Eigen::Quaterniond(q.w, q.x, q.y, q.z).normalized().toRotationMatrix();
+            transform.linear() = rotation.normalized().toRotationMatrix();
             transform.translation() = Vec3{p.x, p.y, p.z};
             if (transform.matrix().allFinite()) return transform;
             RCLCPP_WARN_THROTTLE(get_logger(), diagnostic_clock_, 5000,
@@ -199,18 +204,6 @@ private:
         if (!map_from_odom) return;
         // 位姿已在同步前验证。header 指明参考系，消息 pose 本身给出子帧变换。
         const Eigen::Isometry3d map_from_tracking = *map_from_odom * *trackingPose(*odom);
-        if (terrain_) {
-            std_msgs::msg::Header header;
-            header.frame_id = frame;
-            header.stamp = cloud->header.stamp;
-            try {
-                terrain_pub_->publish(terrainCloud(terrain_->analyze(points,
-                    map_from_tracking.translation()), header));
-            } catch (const std::invalid_argument & e) {
-                RCLCPP_WARN_THROTTLE(get_logger(), diagnostic_clock_, 5000,
-                    "Skipping terrain grid: %s", e.what());
-            }
-        }
         std::optional<Vec3> ray_origin;
         if (config_.map.raycasting_en) {
             const auto tracking_from_lidar = lookup(config_.input.odom_child_frame, config_.input.lidar_frame,
@@ -218,11 +211,13 @@ private:
             if (!tracking_from_lidar) return;
             ray_origin = map_from_tracking * tracking_from_lidar->translation();
         }
-        switch (map_.updateMap(points, map_from_tracking.translation(), ray_origin)) {
+        const auto update = map_.updateMap(points, map_from_tracking.translation(), ray_origin);
+        switch (update) {
             case UpdateResult::Committed:
                 snapshot_ = Snapshot{cloud->header.stamp, map_from_tracking.translation()};
                 break;
             case UpdateResult::WindowShifted:
+                // 此分支覆盖跟踪移出旧窗口的重定位，包括底层整体清图。
                 RCLCPP_WARN_THROTTLE(get_logger(), diagnostic_clock_, 5000,
                     "Tracking position left the window; recentered and waiting for the next map commit");
                 snapshot_.reset();
@@ -240,8 +235,6 @@ private:
     NodeConfig config_;
     LySensing map_;
     Visualization visualization_;
-    std::optional<TerrainAnalyzer> terrain_;
-    rclcpp::Publisher<Cloud>::SharedPtr terrain_pub_;
     tf2_ros::Buffer tf_buffer_;
     tf2_ros::TransformListener tf_listener_;  // 独立线程接收 TF，等待查询时不阻塞 TF 回调。
     rclcpp::Clock diagnostic_clock_{RCL_STEADY_TIME};

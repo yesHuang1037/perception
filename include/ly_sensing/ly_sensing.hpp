@@ -2,6 +2,9 @@
 
 #include <ly_sensing/rog_map/prob_map.h>
 #include <optional>
+#include <array>
+#include <cstdint>
+#include <vector>
 
 namespace ly_sensing {
 
@@ -13,6 +16,19 @@ using Vec3 = rog_map::Vec3f;
 
 struct Bounds {
     Vec3 min, max;
+};
+
+/// 原始概率层的四类状态；虚拟边界和窗口外均不可分析。
+enum class VoxelState : std::uint8_t { Unknown, Occupied, KnownFree, Unavailable };
+
+struct VoxelSnapshot {
+    double resolution_m{};
+    Vec3 origin{Vec3::Zero()};  // 首体素左下角，与全局概率体素格对齐。
+    std::array<std::size_t, 3> dimensions{};
+    std::vector<VoxelState> states;  // (z * ny + y) * nx + x。
+    std::uint64_t version{};
+
+    VoxelState at(int x, int y, int z) const noexcept;
 };
 
 // 不依赖 ROS 的地图入口。调用方须串行调用同一对象的更新及查询。
@@ -45,9 +61,17 @@ public:
     /// 完整窗口的原始占据体素中心；含窗口边缘，不包含虚拟地面和顶面。
     PointCloud occupiedCenters() const;
 
+    /// 半开区域 [min,max) 的独立原始层副本。调用时须与更新串行，最多 200 万体素。
+    /// 非有限/无效范围及超限抛出 std::invalid_argument，不裁掉窗口外的不可分析状态。
+    VoxelSnapshot regionSnapshot(const Bounds & bounds) const;
+    std::uint64_t mapVersion() const noexcept { return version_; }
+    std::size_t expireObstacles();
+
     /// 可选 ESDF；关闭时返回 nullptr。只查询 hasUpdatedRegion() 对应的范围。
     rog_map::ESDFMap * esdf() noexcept { return esdf_map_.get(); }
     const rog_map::ESDFMap * esdf() const noexcept { return esdf_map_.get(); }
+private:
+    std::uint64_t version_{0};
 };
 
 }  // namespace ly_sensing

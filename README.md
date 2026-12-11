@@ -1,6 +1,6 @@
 # ly_sensing：激光雷达局部三维感知
 
-`ly_sensing` 从 ROG-Map 的 ROS 1 核心迁移而来。它接收**已配准的激光雷达点云**与**跟踪参考帧的里程计位姿**，维护局部三维占据图和障碍物膨胀图，可选输出 frontier、ESDF 和局部 2.5D 地形。ROS 节点使用上游 TF 转换输入和输出，但不发布 TF 或里程计，不做点云配准、去畸变或导航规划。原三维入口不加载先验；新增的显式动态入口可在包内加载全局 PCD，输出三维先验差分与二维增量占据图，详见 [动态障碍方案与实施记录](docs/dynamic_obstacles.md)。
+`ly_sensing` 从 ROG-Map 的 ROS 1 核心迁移而来。它接收**已配准的激光雷达点云**与**跟踪参考帧的里程计位姿**，维护局部三维占据图和障碍物膨胀图，可选输出 frontier、ESDF 和局部 2.5D 地形。ROS 节点使用上游 TF 转换输入和输出，但不发布 TF 或里程计，不做点云配准、去畸变或导航规划。统一 launch 根据配置选择普通建图或动态节点；动态功能可在包内加载全局 PCD，输出三维先验差分与二维增量占据图，详见 [动态障碍方案与实施记录](docs/dynamic_obstacles.md)。
 
 ## 1. 构建与启动
 
@@ -32,21 +32,37 @@ ros2 launch ly_sensing ly_sensing.launch.py
 
 独立开发后在 perception 仓库内提交并推送 `origin/main`；完整工作区通过 submodule 固定引用某个已发布提交，验证后再在主仓库提交新版引用。两个远端需要依次推送，不会自动同步。完整命令见工作区的 [双仓库使用说明](https://github.com/guizipiaoxue/ly_sensing/blob/master/SUBMODULES.md)。
 
-### 动态障碍显式入口
+### 统一入口与功能开关
 
-先在 `config/dynamic_obstacles.yaml` 或其外部副本中填写 `z_min_offset_m` 和 `z_max_offset_m`。
-`dynamic.difference_enabled` 默认 true，开启时还需配置 `dynamic.prior_pcd` 全局 PCD，
+统一使用 `ros2 launch ly_sensing ly_sensing.launch.py`，修改对应配置文件后重启：
+
+| 功能开关 | 配置文件 | 作用 |
+|---|---|---|
+| `dynamic.enabled` | `config/dynamic_obstacles.yaml` | 功能总开关；当前为 `false`，关闭时启动普通 ROG-Map 节点，开启时启动内含 ROG-Map 的动态障碍节点 |
+| `terrain.enabled` | `config/terrain.yaml` | 当前为 `true`；开启时额外启动独立地形节点，关闭时不创建该进程 |
+
+两个开关可任意组合。始终只运行一个建图实例，地形直接读取上游云，与动态功能独立。
+`dynamic.enabled` 是 launch 的进程选择开关；`dynamic.difference_enabled` 继续只控制动态节点内部的先验差分，
+关闭差分仍保留动态节点、状态门控与二维增量图接口，不能代替功能总开关。
+不提供运行时切换；通过 `ros2 param set` 不能启停进程。
+旧 `dynamic_obstacles.launch.py` 仅作为同一统一入口的别名保留，同样遵守两个开关，**不再强制开启动态功能**。
+不要同时启动两个入口。组合与回归结果见 [统一启动验证记录](docs/unified_launch_validation.md)。
+
+### 动态障碍配置
+
+先在 `config/dynamic_obstacles.yaml` 或其外部副本中设置 `dynamic.enabled: true`，并填写 `z_min_offset_m` 和 `z_max_offset_m`。
+`dynamic.difference_enabled` 核心默认 true，当前随包 YAML 为 false；开启时还需配置 `dynamic.prior_pcd` 全局 PCD，
 支持绝对路径及 launch 解析的 `package://包名/相对路径`；关闭时不解析或加载先验。核心未配置的两个高度偏移为 `.nan`，
 随包 YAML 已提供数值示例，使用前须按实际安装高度检查；无有效配置会以 ERROR 停止启动。
 它们是相对 IMU 全局 Z 的 map-Z 偏移，允许负数，不是离地高度。
 
 ```bash
-ros2 launch ly_sensing dynamic_obstacles.launch.py dynamic_config:=/absolute/path/to/dynamic.yaml
+ros2 launch ly_sensing ly_sensing.launch.py dynamic_config:=/absolute/path/to/dynamic.yaml
 ```
 
 路径可为绝对路径或 `package://包名/相对路径`；launch 将 URI 解析为已安装资源的绝对路径。
 仅通过文件配置路径和高度；launch 不再提供 `prior_pcd`、`z_min_offset`、`z_max_offset` 参数。
-加载 input → mapping → visualization → dynamic 四份参数文件，均可用对应的
+动态节点加载 input → mapping → visualization → dynamic 四份参数文件；独立地形节点另加载 input 和 terrain，均可用对应的
 `*_config` 参数替换。动态文件只保存新增参数，不重复覆盖建图与可视化参数。
 输入为定位输出的 map 系完整配准云、map 系 IMU 三维里程计和可信定位状态。
 处理顺序为原 ROG-Map → 原始占据空间降噪 → 障碍判定（当前为可选全局先验差分）→ DBSCAN 密度过滤 →
@@ -60,7 +76,7 @@ ros2 launch ly_sensing dynamic_obstacles.launch.py dynamic_config:=/absolute/pat
 关闭差分后继续建图及空间过滤，结构云保留，障碍云为空，有效输入成功处理后的二维图全部为 free。
 体素柱分类尚未实现；核心已分开空间过滤、差分判定和二维投影，供后续接入。
 
-**差分后密度与投影面积过滤：** 核心和 YAML 均默认开启两层过滤，可分别关闭，修改后重启生效。
+**差分后密度与投影面积过滤：** 核心默认开启两层过滤；当前随包 YAML 两者均关闭，以文件中的实际值为准，可分别启停，修改后重启生效。
 
 | 参数（均在 `dynamic` 下） | 默认值 | 判定与单位 |
 |---|---|---|
@@ -102,7 +118,7 @@ ros2 launch ly_sensing dynamic_obstacles.launch.py dynamic_config:=/absolute/pat
 因此高处差分点或投影面积不足的密集小簇可能出现在障碍云中而不出现在二维图中。
 二维图每轮从全 `0` 重建，障碍覆盖为 `100`，无二维历史。
 `0` 表示本增量层未标记障碍，包括没有回波的区域，不表示已观测或保证可通行；
-不能代替静态 `/map`，也不改变原三维地图的未知语义。原入口和地形实现、测试保留，地形默认关闭。
+不能代替静态 `/map`，也不改变原三维地图的未知语义。地形独立运行，是否启动由 `terrain.enabled` 决定。
 
 在 `config/visualization.yaml` 或其外部副本中修改以下参数即可更改最终输出话题，重启生效：
 
@@ -158,6 +174,7 @@ visualization:
 ros2 launch ly_sensing ly_sensing.launch.py \
   input_config:="$(pwd)/src/perception/config/input.yaml" \
   mapping_config:="$(pwd)/src/perception/config/mapping.yaml" \
+  terrain_config:="$(pwd)/src/perception/config/terrain.yaml" \
   visualization_config:="$(pwd)/src/perception/config/visualization.yaml"
 ```
 
@@ -178,7 +195,8 @@ ros2 launch ly_sensing ly_sensing.launch.py \
 | 可选 | `/ly_sensing/map/frontier` | `sensor_msgs/msg/PointCloud2` | 开启 `map.frontier.enabled` 时发布探索边界 |
 | 可选 | `/ly_sensing/map/esdf`、`/ly_sensing/map/esdf/neg` | `sensor_msgs/msg/PointCloud2` | 开启 `map.esdf.enabled` 时发布建图系的水平切片，随后变换到输出帧；`intensity` 为着色值 |
 | 输出 | `/ly_sensing/map/map_bound` | `visualization_msgs/msg/MarkerArray` | 局部窗（橙）、显示盒（紫）、最近更新候选范围（绿）、可选 ESDF 范围（蓝），附白色英文语义文字 |
-| 可选 | `/ly_sensing/terrain/grid` | `sensor_msgs/msg/PointCloud2` | `map.terrain.enabled` 开启时发布，见下文 |
+| 可选 | `/ly_sensing/terrain/surfaces` | `sensor_msgs/msg/PointCloud2` | 地形候选分类云，可单独关闭调试发布 |
+| 可选 | `/ly_sensing/terrain/grid` | `sensor_msgs/msg/PointCloud2` | `terrain.enabled` 开启时由独立地形节点发布，见下文 |
 
 默认输入是 **Best Effort / Volatile**，`~/map/*` 输出是 **Reliable / Volatile**。关闭 `visualization.enabled` 时不创建 `~/map/*` 发布器，底层更新照常。`~/map/*` 时间戳取**最近一次提交批次的点云时间**。一轮输出共用该时刻的同一个 TF，转换各层点坐标和边框顶点，而不只是改标签。输出 TF 缺失时不等待，跳过本轮发布、下轮重试，不影响建图。没有新提交时，不用最新重定位变换重投影旧快照。收到重复输出不代表地图仍然新鲜，应检查时间戳。
 
@@ -225,33 +243,106 @@ ros2 launch ly_sensing ly_sensing.launch.py \
 fading 不区分静态和动态障碍，遮挡或断流期间，两者都可能过期。它独立于 raycasting 开关和可视化：
 节点使用自身时钟每 100 ms 检查一次，仿真时钟暂停时不老化。可视化仍采用最近提交的点云时间戳和对应 TF。
 
-### 局部 2.5D 地形
+### 独立的上游点云地形分析
 
-默认关闭。在 `mapping.yaml` 的 `map.terrain` 下设置 `enabled: true`，并填入实际的
-`tracking_height_m`：跟踪参考帧（`input.odom_child_frame`）原点在机器人正常行驶时到地面的竖直距离，单位为米，
-不要误填成雷达高度。`size_xy` 默认 `[6.0, 6.0]` m、`resolution_m` 默认 `0.20` m，按建图系 XY
-格网对齐后随跟踪位置移动；算法额外使用外围三圈，输出不包含外围圈。
+`terrain_analysis_node` 直接订阅 `input.yaml` 指定的上游已配准点云和里程计，只加载输入及
+`config/terrain.yaml`。统一 launch 仅在 `terrain.enabled: true` 时启动该独立进程，提供 `terrain_config` 参数。
+也可单独运行（将文件路径替换为安装目录或实际配置）：
 
-**输入：** 复用当前一对已同步并转换到建图系的点云和跟踪位置。建图系须 Z 轴向上并与重力对齐。
-地形直接读取有效点云，不读取占据体素，也不使用三维射线原点、点云抽样结果或历史点云。
-算法从每格有足够回波的低高度簇取样，拟合局部平面；只接受由近车地面种子连通的地面，
-再由平面求坡度、比较共享边界两侧的高度求台阶。
+```bash
+ros2 run ly_sensing terrain_analysis_node --ros-args \
+  --params-file src/perception/config/input.yaml \
+  --params-file src/perception/config/terrain.yaml
+```
 
-**输出：** `~/terrain/grid` 使用 **Best Effort / Volatile**（深度 1），每个有效输入配对发布一次，
-不等待三维批次提交，不受 `visualization.enabled` 或输出 TF 影响。`header.frame_id` 是 `map.integration_frame`，
-`header.stamp` 是当前点云时间。`width` 是 X 格数，`height` 是 Y 格数，X 索引变化最快。
+地形不读取 ROG-MAP 的结构化点云、概率快照、膨胀、射线、fading 或动态差分输出，也不依赖地图提交。
+输入话题以当前 `input.yaml` 为准；DLIO 的 `deskewed` 和定位模块的 `registered_cloud` 都必须实际满足
+已配准、消息坐标系和时间戳约定。“原始”表示本包收到的上游 XYZ，保留上游已有的去畸变。
+不使用地图的抽样、强度过滤或体素中心替换；雷达射线外参缺失不会阻塞地形，输入点坐标和里程计 TF 仍须有效。
 
-| 字段 | 类型 | 含义 |
+流程为：逐帧按自身时间戳转换到 `terrain.integration_frame` → 最近 N 帧真实坐标累积 →
+按 XY 格与高度带提取多层候选 → 有界确定性 RANSAC 与内点重拟合 → 当前支撑层选择 →
+四邻域生长、平面区域划分及边界台阶。历史点保持固定分析系坐标，不按最新车体位姿重复变换。
+空帧也推动 N 帧窗口退出；首帧即可分析，不必等窗口满。缺 TF、非法时间戳或无效位姿不进入窗口。
+没有新帧时不生成新结果，ROS 时钟跳变也不会单独触发地形。超过总点数上限时拒绝整帧并报告错误，不截断。
+
+XY 支撑列仅用于去重和计数，不构造占据体素或替换点坐标。候选按实际点高度分组，局部拟合每个
+支撑列最多贡献一个内点，须有足够多不同列、非共线二维分布以及候选自身的支持。
+种子仅从实际候选中选择，参考高度为 `tracking.z - tracking_height_m`，依次按高度误差、水平距离、
+固定格序打破平局。缺测格不补地面，BFS 不跨缺测格或超过连接高差的边界。
+区域生长同时检查邻接法向、边界高差和区域起始平面残差，避免逐格漂移。
+
+纯点云没有“已知空闲”信息，因此移除下方空闲探测，**不再确认悬空表面**。
+`below_free_ratio` 保留字段但为 NaN；类别 2 保留数值但不产生。
+盖板仍可成为其他几何表面，机器人到达上层后可选择该层；不能据此宣称它被识别为悬空盖板。
+`thickness_m` 是该候选观测点的最大与最小 Z 之差，不是实体厚度，也不是连续占据段厚度。
+地面标签只表示当前支撑层的几何归属，不代表可通行性或承载能力；不接入动态二维投影或 planner。
+
+参数统一位于 `terrain.*`，修改后重启。旧 `map.terrain.*` 明确报迁移错误，需移到独立配置并去掉 `map.`。
+`below_probe_depth_m` 和旧的下方空闲比例参数已移除，不能继续填写。
+核心和裸节点默认关闭地形；当前本地 YAML 保留开启。跟踪高度 `0.0` 是原有配置的迁移值，仍须核对实际跟踪原点高度，不能视为已完成标定。
+
+| 参数 | 核心／节点默认值 | 含义 |
 |---|---|---|
-| `x`, `y` | `float32` | XY 格中心坐标（m），未知格也保留 |
-| `z`, `slope_deg` | `float32` | 地面高程（m）和局部坡度（°）；`ground_valid=0` 时均为 `NaN` |
-| `step_height_m` | `float32` | 已比较的共享边界中检出的最大绝对台阶高差（m）；有比较但未达阈值为 `0`，没有可靠边界可比较为 `NaN` |
-| `ground_valid`, `step_valid` | `uint8` | 各自测量是否有效（`0`/`1`）；台阶有效只表示至少比较了一条可信边界，不代表四边均已观测 |
+| `integration_frame` | `map` | 固定分析系，Z 向上，与重力对齐；独立于建图系配置 |
+| `size_xy` | `[6.0, 6.0]` | 分析区 XY 全长，m |
+| `resolution_m` | `0.20`，当前 YAML `0.10` | 地形格尺寸，须为支撑列分辨率至少两倍的整数倍 |
+| `support_resolution_m` | `0.05` | XY 支撑列尺寸，m，不影响真实 XYZ |
+| `tracking_height_m` | `-1` 未配置，当前 YAML `0.0` | 跟踪帧原点实际离地高度，m；开启时必须非负 |
+| `accumulation_frames` | `5` | 最近有效帧数，正整数，空帧计数 |
+| `max_accumulated_points` | `1000000` | 全部保留帧的总点数上限，包含分析范围外点；正整数，最大一亿 |
+| `cluster_band_m` | `0.04` | 同一地形格内原始点候选的高度带宽，m |
+| `fit_tolerance_m` | `0.04` | 法向距离、同平面边界高差及区域残差容差，m |
+| `fit_radius_m` | `0.30` | 局部拟合水平半径，m |
+| `min_fit_columns` | `6`，当前 YAML `3` | 最少不同 XY 支撑列数，至少 3 |
+| `fit_max_hypotheses` | `128` | 每候选拟合假设次数上限，1 至 100000 |
+| `max_surface_slope_deg` | `60` | 地面候选几何坡度上限，小于 90°，并非底盘限制 |
+| `normal_angle_deg` | `15` | 同平面生长法向差上限，(0,90]° |
+| `seed_radius_m` / `seed_tolerance_m` | `0.75` / `0.15` | 种子搜索半径／高度容差，m |
+| `max_connection_height_m` | `0.35` | 支撑层共享边界最大连接高差，m |
+| `min_step_height_m` | `0.08` | 最小台阶高差，m，不超过连接高差 |
+| `publish_debug_surfaces` | `true` | 是否发布候选，不影响 grid 分析 |
+| `max_result_age_sec` | `0.5` | 从累积点快照复制前到发布的最大年龄，steady clock 秒 |
 
-在 RViz 可订阅该点云，以 `slope_deg` 或 `step_height_m` 着色。输入配对或输入 TF 无效时不发布；
-输入有效但没有可信地面时，仍发布同尺寸全未知网格，不沿用上一帧。单帧稀疏、遮挡、超出连通范围的落差，
-以及同一 XY 列存在多个地面表面的场景，可能没有可靠结果；未知或 `step_height_m=0` 都不是可通行保证。
-该层不分析粗糙度，也不发布融合后的二维占据栅格。
+所有几何距离须有限且为正，跟踪高度须非负；参数集中校验，非法值启动报错。
+分析网格及拟合边缘最多 100000 格。只复制当前分析区及拟合边缘内的真实点，Z 不受地图虚拟边界裁剪。
+单后台线程执行拟合和 BFS，待处理任务与完成结果各只保留最新一份。
+普通新帧、渐进移动不取消在途结果；输入时间戳回退或跟踪位置离开上一分析窗口时清空累积并硬失效旧任务。
+按任务序号递增发布，保留快照的真实输入时间戳、跟踪位置和网格坐标；结果可以早于最新输入。
+年龄包含快照复制、排队、计算、消息转换及等待发布，与 ROS 时钟、点云时间的绝对值无关。
+超龄丢弃，不伪造新时间戳或新空图，最多每 5 秒报告一次原因、年龄和计算耗时。
+20 ms 定时器只领取完成结果；开启 DEBUG 日志可查看实际发布年龄和分析耗时。
+
+`/ly_sensing/terrain/grid` 保留 **24 字节点布局**、组织方式和 **Best Effort / Volatile / Keep Last 1** QoS。
+不受显示开关或输出 TF 影响，使用独立分析系及累积窗口最新帧的点云时间戳（可能早于最新输入）。
+网格坐标与跟踪位置同样来自原快照，不使用最新位姿重标记；下游若做 TF 转换应查询该时间戳。X 索引变化最快，尺寸取覆盖分析范围所需的格数。
+
+| 字段 | 类型 / 偏移 | 含义 |
+|---|---|---|
+| `x`, `y` | float32 / 0,4 | XY 格中心，未知格也保留 |
+| `z`, `slope_deg` | float32 / 8,12 | 地面高程和局部坡度，无效时 NaN |
+| `step_height_m` | float32 / 16 | 最大绝对边界台阶；有比较但低于阈值为 0，无可靠边界为 NaN |
+| `ground_valid`, `step_valid` | uint8 / 20,21 | 各自有效标记；不代表四边都已观测或可通行 |
+
+`/ly_sensing/terrain/surfaces` 为非组织 PointCloud2，同样 Best Effort / Volatile / Keep Last 1，每候选一个点，
+仅含实际分析区，不含拟合边缘。布局为 56 字节，尾部 3 字节填零：
+
+| 字段 | 类型 / 偏移 | 含义 |
+|---|---|---|
+| `x,y,z` | float32 / 0,4,8 | 候选观测中心，m |
+| `normal_x,normal_y,normal_z` | float32 / 12,16,20 | 向上单位法向，无效时 NaN |
+| `slope_deg`, `thickness_m` | float32 / 24,28 | 坡度和候选观测点的竖直跨度 |
+| `fit_residual_m`, `below_free_ratio` | float32 / 32,36 | 法向距离 RMS；下方空闲比例固定 NaN（无证据） |
+| `support_columns`, `fit_columns` | uint32 / 40,44 | 候选自身不同原始列数 / 拟合内点不同原始列数 |
+| `region_id` | uint32 / 48 | 当前地面的本轮平面区域编号，0 表示未分配，跨轮不追踪 |
+| `classification` | uint8 / 52 | 0 未知、1 当前地面、2 保留不产生、3 其他拟合表面 |
+
+先核对跟踪帧原点的实际离地高度，再结合上游真实回波覆盖调整累积帧数、拟合半径和最少支撑列数。
+累积过多会增加运动物体残影；半径过大可能混合台阶和曲面，容差过宽可能接纳波动。
+完全没有地面回波时，即使附近障碍点很多，仍不能推出地面。
+合成回归只验证算法和时序契约，真实效果需另用冻结稀疏录包验证。
+本次构建与数值结果见[原始点云验证记录](docs/terrain_raw_cloud_validation.md)；
+[概率图验证记录](docs/terrain_probability_validation.md)仅记录被替换实现的历史结果。
 
 ### C++ 复用
 
@@ -261,8 +352,12 @@ fading 不区分静态和动态障碍，遮挡或断流期间，两者都可能�
 - C++ 调用方开启 `MapConfig::fading_en` 后，须串行定期调用 `expireObstacles()` 驱动过期，返回本次清除的占据体素数。默认使用 `steady_clock`；也可用 `LySensing(map_config, clock)` 注入纳秒时钟，未就绪时返回 `std::nullopt`。
 - 可用 `insideLocalMap`、`getGridType` 和 `getInfGridType` 查询；先判范围，再按 `OCCUPIED`、`KNOWN_FREE`、`UNKNOWN` 解释结果。`boxSearch` 输出占据、未知或 frontier 的体素中心，`boxSearchInflate` 查询膨胀图的占据和启用后的未知层。`isLineFree` 默认不通过未知区，且始终拒绝窗口外线段。
 - `esdf()` 关闭时返回 `nullptr`。启用时先看 `hasUpdatedRegion()` 和 `getUpdatedBbox()`；`getDistance` 返回米，更新范围外返回 NaN。梯度插值还需相邻格在更新区内。同一对象的更新和查询由调用方串行执行。
-- `<ly_sensing/terrain.hpp>` 提供 `TerrainAnalyzer(TerrainConfig)` 和 `analyze(cloud, tracking_position)`，无需 ROS。
-  `TerrainGrid` 包含左下角 `origin_x/y`（m）、`resolution_m`、`width`、`height` 和按 `cells[y * width + x]` 存放的逐格结果。
+- 独立地形链接 `ly_sensing::terrain`，使用 `<ly_sensing/terrain.hpp>` 的
+  `TerrainAnalyzer(TerrainConfig)::analyze(TerrainSnapshot, tracking_position)`，输入 `TerrainPoints`
+  为原始 XYZ 的 `std::vector<Eigen::Vector3d>`，不依赖 ROG-MAP 或 ROS。
+  `<ly_sensing/terrain_accumulator.hpp>` 提供最近 N 帧的 `TerrainAccumulator`，调用方串行添加与复制。
+  `TerrainResult{grid, surfaces}` 保持地形输出结构；`TerrainGrid` 使用左下角原点及 `cells[y * width + x]`。
+  地图的四状态快照接口仍可独立使用，但不再作为地形输入。
 
 ## 5. 自检与排查
 

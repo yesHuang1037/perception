@@ -1,7 +1,7 @@
 #pragma once
 
 #include <ly_sensing/ly_sensing.hpp>
-#include <ly_sensing/terrain.hpp>
+#include "input_parameters.hpp"
 #include <rclcpp/node.hpp>
 
 #include <array>
@@ -9,12 +9,6 @@
 #include <string>
 
 namespace ly_sensing::ros {
-
-struct InputConfig {
-    std::string cloud_topic, odom_topic, odom_child_frame, lidar_frame;
-    double sync_max_delay_sec, tf_timeout_sec;
-    int sync_queue_size;
-};
 
 // 顺序与输出参数、发布器数组一致。
 enum CloudLayer { Occupied, Inflated, Unknown, InflatedUnknown, Frontier, Esdf, EsdfNegative, LayerCount };
@@ -30,7 +24,6 @@ struct VisualizationConfig {
 struct NodeConfig {
     InputConfig input;
     MapConfig map;
-    std::optional<TerrainConfig> terrain;
     std::string integration_frame;
     VisualizationConfig visualization;
 };

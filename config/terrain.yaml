@@ -1,0 +1,26 @@
+/**:
+  ros__parameters:
+    terrain:
+      # 直接分析 input.yaml 指定的上游已配准点云与同步里程计，独立于 ROG-Map。
+      # 参数均在启动时读取，修改后重启；未观测或支撑不足的地面保持未知。
+      integration_frame: "map"  # 固定分析坐标系，Z 轴须向上；每帧按自身时间戳变换到此系，不读取 mapping.yaml
+      enabled: true  # 地形功能总开关；统一 launch 为 false 时不创建地形节点
+      size_xy: [4.0, 4.0]  # 跟踪位置周围的 XY 分析范围全长（m）
+      resolution_m: 0.10  # 输出地形格边长（m）；须为 support_resolution_m 的至少 2 倍整数倍
+      tracking_height_m: 0.37  # 跟踪帧原点距地面的竖直高度（m，>=0）；tracking.z 减去此值仅作选种参考，不补地面
+      cluster_band_m: 0.08  # 同一地形格内候选高度带宽（m）；每组最高与最低点差不超过此值
+      fit_tolerance_m: 0.08  # 平面法向距离容差（m）
+      fit_radius_m: 0.30  # 局部平面拟合的 XY 邻域半径（m）
+      min_fit_columns: 3  # 拟合内点至少覆盖的不同 XY 支撑列数（整数，>=3）；每列最多贡献一个内点
+      fit_max_hypotheses: 128  # 每个候选的确定性 RANSAC 最大假设次数（整数，1..100000）
+      max_surface_slope_deg: 60.0  # 当前地面候选的几何坡度上限（度，0<值<90）；坡度相对水平面
+      normal_angle_deg: 15.0  # 同平面区域生长的法向夹角上限（度，0<值<=90）；同时约束相邻及区域起始平面
+      max_result_age_sec: 2.0  # 从快照复制开始到发布的最大年龄（s）
+      publish_debug_surfaces: true  # 是否发布 terrain/surfaces 候选分类点云
+      seed_radius_m: 0.75  # 在跟踪位置周围寻找已有地面候选的 XY 半径（m）；不跨缺测区域补地面
+      seed_tolerance_m: 0.15  # 候选平面高程与 tracking.z-tracking_height_m 的最大允许误差（m）；无可信种子时 grid 无效
+      max_connection_height_m: 0.35  # 四邻域支撑层连接的共享边界高差上限（m）；须 >= min_step_height_m，不跨缺测格
+      min_step_height_m: 0.08  # 相邻已选地面平面的边界高差达到此值才记录台阶（m）；不作为可通行性判据
+      support_resolution_m: 0.05  # XY 支撑列索引边长（m）；用于去重和计数，不将原始 XYZ 替换为体素中心
+      accumulation_frames: 5  # 最近 N 个有效输入帧的累积窗口（正整数）；空帧也计数并淘汰旧帧，首帧即可分析
+      max_accumulated_points: 1000000  # 累积窗口总点数上限（整数，1..100000000），含分析范围外点；超限拒绝整帧，不截断

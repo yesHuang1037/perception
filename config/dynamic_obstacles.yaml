@@ -2,7 +2,8 @@
   ros__parameters:
     # 只保存动态功能新增参数；建图和显示范围从各自配置文件读取。
     dynamic:
-      difference_enabled: true # false：跳过先验差分，暂不标障碍；二维输出全 free
+      enabled: false # 统一 launch 的功能总开关；true 启动动态节点（内含 ROG-Map），false 仅建图
+      difference_enabled: false # false：跳过先验差分，暂不标障碍；二维输出全 free
       state_topic: "/ly_localization/state" # 定位可信度与版本门控，始终订阅
       prior_pcd: "package://ly_localization/maps/inside_test/map/map.pcd"  # 差分开启时必填：与定位同坐标、同版本的全局 PCD 路径；launch 支持 package:// URI
       # map-Z 相对 IMU 全局高度的偏移（m），不是离地高度，也不随 IMU 姿态倾斜。

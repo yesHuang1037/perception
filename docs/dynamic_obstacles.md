@@ -1,7 +1,8 @@
 # 动态障碍提取：设计、配置及实施记录
 
-本功能位于现有 `ly_sensing` 包，执行文件 `dynamic_obstacles_node`，显式入口
-`dynamic_obstacles.launch.py`。不修改上游定位或 planner，不自动接入规划。
+本功能位于现有 `ly_sensing` 包，执行文件 `dynamic_obstacles_node`，统一入口
+`ly_sensing.launch.py`；设置 `dynamic.enabled: true` 启用，旧动态 launch 是同一入口的别名。
+不修改上游定位或 planner，不自动接入规划。
 这里的“动态”指先验之外的新增占据，也包括新增后静止的物体，不估计速度。
 
 ## 处理链与边界
@@ -154,21 +155,22 @@ map 系 XY 全长直接读取 `visualization.range` 的 X/Y，默认 6×6 m、�
 可在完整默认动态文件副本中修改这些字段，保留其余新增参数，再启动：
 
 ```bash
-ros2 launch ly_sensing dynamic_obstacles.launch.py dynamic_config:=/absolute/path/to/dynamic.yaml
+ros2 launch ly_sensing ly_sensing.launch.py dynamic_config:=/absolute/path/to/dynamic.yaml
 ```
 
 launch 只组织文件和进程，不再提供 `prior_pcd`、`z_min_offset`、`z_max_offset` 参数。
-支持 `input_config`、`mapping_config`、`visualization_config`、`dynamic_config` 和 `use_sim_time`。
+支持 `input_config`、`mapping_config`、`visualization_config`、`dynamic_config`、`terrain_config` 和 `use_sim_time`。
+`dynamic.enabled` 选择普通建图或含建图的动态节点；`terrain.enabled` 独立决定是否启动地形节点，修改后重启。
 默认加载顺序 input → mapping → visualization → dynamic；dynamic 文件不包含 map 或
 visualization 的重复配置。保留 `package://包名/相对路径` 写法，仅在差分开启时解析；
 关闭时资源包或 PCD 不存在也不影响启动。所有功能参数只读，修改后重启；非法配置、PCD 校验失败以 ERROR
 退出，修正并重启后才重新校验，不宣称启动失败能自动恢复。
 不要同时用默认同名 `ly_sensing` 节点启动两个入口；独立调试须使用不同命名空间/名字。
-原 `ly_sensing.launch.py`、三维入口、旧地形实现与测试保留，地形默认关闭。
+统一 launch 不重复启动 ROG-Map；地形使用独立上游点云处理链路，配置见 `terrain.yaml`。
 
 | 配置来源 | 动态入口实际读取的值 |
 |---|---|
-| `mapping.yaml` | 概率体素 0.05 m、point_stride **2**、batch_size **1**、fading 开启且 **5.0 s**、terrain 关闭；其余射线/概率/膨胀/ESDF/滑窗值原样读取 |
+| `mapping.yaml` | 概率体素 0.05 m、point_stride **2**、batch_size **1**、fading 开启且 **5.0 s**；地形单独读取 `terrain.yaml`；其余射线/概率/膨胀/ESDF/滑窗值原样读取 |
 | `visualization.yaml` | `visualization.range` XY 全长用于二维尺寸，默认 `[6,6,4]` 得到 120×120；Z 不作高度带；`visualization.topics.dynamic_*` 设置输出名称，原显示适配器不启动 |
 | `input.yaml` | 输入话题、map/imu 约定、50 ms 配对间隔和队列等 |
 | `dynamic_obstacles.yaml` | 仅下表新增参数，不再强制 stride=1 或覆盖 fading=0.5 s |

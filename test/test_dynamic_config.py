@@ -22,13 +22,13 @@ def generate_test_description():
     atexit.register(directory.cleanup)
     base = Path(directory.name)
     common = [str(config / name) for name in ('input.yaml', 'mapping.yaml', 'visualization.yaml')]
-    common.append({'map.terrain.enabled': False})
     source = yaml.safe_load((config / 'dynamic_obstacles.yaml').read_text())
     text = copy.deepcopy(source)
     text['/**']['ros__parameters']['dynamic'].update(
         prior_pcd='', z_min_offset_m=float('nan'), z_max_offset_m=float('nan'))
     configured = copy.deepcopy(text)
-    configured['/**']['ros__parameters']['dynamic'].update(z_min_offset_m=-0.2, z_max_offset_m=0.3)
+    configured['/**']['ros__parameters']['dynamic'].update(
+        difference_enabled=True, z_min_offset_m=-0.2, z_max_offset_m=0.3)
     bad_pcd = copy.deepcopy(configured)
     bad_pcd['/**']['ros__parameters']['dynamic']['prior_pcd'] = str(base / 'missing.pcd')
     no_difference = copy.deepcopy(configured)

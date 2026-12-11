@@ -11,92 +11,16 @@
 #include <vector>
 
 namespace ly_sensing::ros {
-namespace {
-class Parameters {
-public:
-    explicit Parameters(rclcpp::Node & node) : node_{node} {}
-
-    template<typename T>
-    T get(const std::string & name, const T & fallback) {
-        rcl_interfaces::msg::ParameterDescriptor descriptor;
-        descriptor.read_only = true;
-        return node_.declare_parameter<T>(name, fallback, descriptor);
-    }
-
-    std::string text(const std::string & name, const char * fallback) {
-        auto value = get<std::string>(name, fallback);
-        if (value.empty() || std::any_of(value.begin(), value.end(),
-            [](unsigned char c) { return std::isspace(c); })) {
-            throw std::invalid_argument(name + ": expected a nonempty name without spaces");
-        }
-        return value;
-    }
-
-    std::string frame(const std::string & name, const char * fallback, bool allow_empty = false) {
-        auto value = get<std::string>(name, fallback);
-        if (!(allow_empty && value.empty()) && !validFrame(value)) {
-            throw std::invalid_argument(name + ": expected a TF frame without whitespace or a leading '/'");
-        }
-        return value;
-    }
-
-    int integer(const std::string & name, int fallback, int low, int high = std::numeric_limits<int>::max()) {
-        const auto value = get<int64_t>(name, fallback);
-        if (value < low || value > high) {
-            throw std::invalid_argument(name + ": expected an integer in [" +
-                std::to_string(low) + ", " + std::to_string(high) + "]");
-        }
-        return static_cast<int>(value);
-    }
-
-    std::vector<double> array(const std::string & name, const std::vector<double> & fallback) {
-        auto value = get(name, fallback);
-        if (value.size() != fallback.size() || std::any_of(value.begin(), value.end(),
-            [](double x) { return !std::isfinite(x); })) {
-            throw std::invalid_argument(name + ": expected " + std::to_string(fallback.size()) +
-                " finite numbers");
-        }
-        return value;
-    }
-
-    Vec3 xyz(const std::string & name, const Vec3 & fallback) {
-        const auto values = array(name, {fallback.x(), fallback.y(), fallback.z()});
-        return {values[0], values[1], values[2]};
-    }
-
-private:
-    rclcpp::Node & node_;
-};
-}  // namespace
-
-bool validFrame(const std::string & frame) {
-    return !frame.empty() && frame.front() != '/' && std::none_of(frame.begin(), frame.end(),
-        [](unsigned char c) { return std::isspace(c); });
-}
-
 NodeConfig loadParameters(rclcpp::Node & node) {
     const auto & overrides = node.get_node_parameters_interface()->get_parameter_overrides();
     if (overrides.count("input.map_frame")) {
         throw std::invalid_argument("input.map_frame was removed; set map.integration_frame for storage "
             "and visualization.output_frame for output; input frames now come from message headers");
     }
+    rejectLegacyTerrain(node);
     Parameters p(node);
     NodeConfig config{};
-    auto & input = config.input;
-    input.cloud_topic = p.text("input.cloud_topic", "~/input/cloud");
-    input.odom_topic = p.text("input.odom_topic", "~/input/odom");
-    input.odom_child_frame = p.frame("input.odom_child_frame", "base_link");
-    input.lidar_frame = p.frame("input.lidar_frame", "lidar_link");
-    input.tf_timeout_sec = p.get("input.tf_timeout_sec", 0.05);
-    if (!std::isfinite(input.tf_timeout_sec) || input.tf_timeout_sec < 0.0 || input.tf_timeout_sec > 60.0) {
-        throw std::invalid_argument("input.tf_timeout_sec: expected a finite timeout in [0, 60] s");
-    }
-    input.sync_max_delay_sec = p.get("input.sync_max_delay_sec", 0.05);
-    input.sync_queue_size = p.integer("input.sync_queue_size", 20, 2, 1000);
-    if (!std::isfinite(input.sync_max_delay_sec) || input.sync_max_delay_sec < 1e-9 ||
-        input.sync_max_delay_sec > 60.0) {
-        throw std::invalid_argument("input.sync_max_delay_sec: expected 1 ns to 60 s");
-    }
+    config.input = loadInput(p);
 
     auto & map = config.map;
     config.integration_frame = p.frame("map.integration_frame", "odom");
@@ -134,22 +58,6 @@ NodeConfig loadParameters(rclcpp::Node & node) {
     map.p_max = p.get("map.probability.max", map.p_max);
     map.p_occ = p.get("map.probability.occupied", map.p_occ);
     map.p_free = p.get("map.probability.free", map.p_free);
-
-    const bool terrain_enabled = p.get("map.terrain.enabled", false);
-    TerrainConfig terrain;
-    const auto size_xy = p.array("map.terrain.size_xy", {terrain.size_x_m, terrain.size_y_m});
-    terrain.size_x_m = size_xy[0];
-    terrain.size_y_m = size_xy[1];
-    terrain.resolution_m = p.get("map.terrain.resolution_m", terrain.resolution_m);
-    terrain.tracking_height_m = p.get("map.terrain.tracking_height_m", terrain.tracking_height_m);
-    terrain.cluster_band_m = p.get("map.terrain.cluster_band_m", terrain.cluster_band_m);
-    terrain.fit_tolerance_m = p.get("map.terrain.fit_tolerance_m", terrain.fit_tolerance_m);
-    terrain.seed_radius_m = p.get("map.terrain.seed_radius_m", terrain.seed_radius_m);
-    terrain.seed_tolerance_m = p.get("map.terrain.seed_tolerance_m", terrain.seed_tolerance_m);
-    terrain.max_connection_height_m = p.get("map.terrain.max_connection_height_m",
-        terrain.max_connection_height_m);
-    terrain.min_step_height_m = p.get("map.terrain.min_step_height_m", terrain.min_step_height_m);
-    if (terrain_enabled) config.terrain = terrain;
 
     auto & viz = config.visualization;
     viz.output_frame = p.frame("visualization.output_frame", "", true);

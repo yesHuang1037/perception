@@ -167,7 +167,6 @@ public:
         if (config_.integration_frame != "map" || config_.input.odom_child_frame != "imu" ||
             config_.input.lidar_frame != "imu")
             throw std::invalid_argument("dynamic entry requires map integration and imu/imu input frames");
-        if (config_.terrain) throw std::invalid_argument("dynamic entry requires map.terrain.enabled=false");
         if (config_.map.batch_update_size != 1)
             throw std::invalid_argument("dynamic entry requires map.raycasting.batch_size=1");
         const auto & overrides = get_node_parameters_interface()->get_parameter_overrides();

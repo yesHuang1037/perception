@@ -40,7 +40,7 @@ def create_test_description(difference_enabled=True):
         'map.resolution': 0.25, 'map.inflation.resolution': 0.25,
         'map.esdf.resolution': 0.25, 'map.esdf.enabled': False,
         'map.filter.point_stride': 1, 'map.raycasting.batch_size': 1,
-        'map.raycasting.enabled': False, 'map.terrain.enabled': False,
+        'map.raycasting.enabled': False,
         'map.fading.enabled': True, 'map.fading.timeout_sec': 0.5,
         'dynamic.state_topic': f'{NS}/state', 'dynamic.prior_pcd': handle.name,
         'dynamic.z_min_offset_m': -0.5, 'dynamic.z_max_offset_m': 0.5,
@@ -58,6 +58,7 @@ def create_test_description(difference_enabled=True):
         from launch.actions import GroupAction, IncludeLaunchDescription
         from launch.launch_description_sources import PythonLaunchDescriptionSource
         from launch_ros.actions import PushRosNamespace
+        params['dynamic.enabled'] = True
         params['dynamic.prior_pcd'] = 'package://deliberately_missing_prior_package/map.pcd'
         for key, topic in (('grid', 'grid'), ('structured_cloud', 'structured_cloud'),
                            ('obstacle_cloud', 'obstacle_cloud'), ('status', 'status')):

@@ -2,6 +2,7 @@
 
 #include <sensor_msgs/msg/point_field.hpp>
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 
@@ -52,6 +53,43 @@ sensor_msgs::msg::PointCloud2 terrainCloud(const TerrainGrid & grid, const std_m
             p[step_valid_offset] = cell.step_valid;
             if (!cell.ground_valid || !cell.step_valid) message.is_dense = false;
         }
+    }
+    return message;
+}
+
+sensor_msgs::msg::PointCloud2 terrainSurfacesCloud(const std::vector<TerrainSurface> & surfaces,
+    const std_msgs::msg::Header & header) {
+    sensor_msgs::msg::PointCloud2 message;
+    message.header = header;
+    message.width = static_cast<std::uint32_t>(surfaces.size());
+    message.height = 1;
+    message.point_step = 56;
+    message.row_step = message.width * message.point_step;
+    const std::uint16_t endian = 1;
+    message.is_bigendian = *reinterpret_cast<const unsigned char *>(&endian) == 0;
+    message.is_dense = true;
+    const char * names[]{"x", "y", "z", "normal_x", "normal_y", "normal_z", "slope_deg",
+        "thickness_m", "fit_residual_m", "below_free_ratio"};
+    for (std::uint32_t i = 0; i < 10; ++i) message.fields.push_back(field(names[i], i * 4, PointField::FLOAT32));
+    message.fields.push_back(field("support_columns", 40, PointField::UINT32));
+    message.fields.push_back(field("fit_columns", 44, PointField::UINT32));
+    message.fields.push_back(field("region_id", 48, PointField::UINT32));
+    message.fields.push_back(field("classification", 52, PointField::UINT8));
+    message.data.resize(surfaces.size() * message.point_step);
+    for (std::size_t i = 0; i < surfaces.size(); ++i) {
+        const auto & s = surfaces[i];
+        const float values[]{static_cast<float>(s.position.x()), static_cast<float>(s.position.y()),
+            static_cast<float>(s.position.z()), static_cast<float>(s.normal.x()),
+            static_cast<float>(s.normal.y()), static_cast<float>(s.normal.z()),
+            static_cast<float>(s.slope_deg), static_cast<float>(s.thickness_m),
+            static_cast<float>(s.fit_residual_m), static_cast<float>(s.below_free_ratio)};
+        auto * p = message.data.data() + i * message.point_step;
+        std::memcpy(p, values, sizeof(values));
+        std::memcpy(p + 40, &s.support_columns, 4);
+        std::memcpy(p + 44, &s.fit_columns, 4);
+        std::memcpy(p + 48, &s.region_id, 4);
+        p[52] = static_cast<std::uint8_t>(s.classification);
+        if (!s.normal.allFinite() || !std::isfinite(s.below_free_ratio)) message.is_dense = false;
     }
     return message;
 }

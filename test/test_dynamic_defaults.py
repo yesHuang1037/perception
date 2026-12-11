@@ -40,7 +40,10 @@ def generate_test_description():
     # Configure required values in an actual YAML, without numeric/path launch overrides.
     dynamic_config = yaml.safe_load((config / 'dynamic_obstacles.yaml').read_text())
     dynamic = dynamic_config['/**']['ros__parameters']['dynamic']
-    dynamic.update(prior_pcd=str(prior), z_min_offset_m=-0.25, z_max_offset_m=0.25)
+    # Freeze the filter acceptance fixture even when the operational YAML disables filters.
+    # Keep the installed operational file, including the user's Z offsets, untouched.
+    dynamic.update(difference_enabled=True, prior_pcd=str(prior), z_min_offset_m=-0.25, z_max_offset_m=0.25,
+                   density_filter_enabled=True, area_filter_enabled=True)
     nodes = []
     for name in ('default', 'debug', 'renamed'):
         path = base / f'{name}.yaml'
@@ -57,7 +60,6 @@ def generate_test_description():
         vis.write_text(yaml.safe_dump(visualization))
         params = [str(config / 'input.yaml'), str(config / 'mapping.yaml'), str(vis), str(path),
                   {'input.cloud_topic': f'{NS}/cloud', 'input.odom_topic': f'{NS}/odom',
-                   'map.terrain.enabled': False,
                    'dynamic.state_topic': f'{NS}/state'}]
         nodes.append(Node(package='ly_sensing', executable='dynamic_obstacles_node', namespace=NS,
                           name=name, parameters=params, output='screen'))

@@ -55,3 +55,31 @@ TEST(MapUpdate, NoRayOriginDoesNotClearNearField) {
     ASSERT_EQ(legacy.updateMap(cloud(), Pose{tracking, rog_map::Quatf::Identity()}), UpdateResult::Committed);
     EXPECT_TRUE(legacy.isKnownFree(tracking));
 }
+
+TEST(MapSnapshot, FourStatesNegativeIndicesVirtualBoundsAndIndependentCopy) {
+    auto c = config();
+    c.virtual_ground_height = -0.5;
+    c.virtual_ceil_height = 1.5;
+    LySensing map(c);
+    ASSERT_EQ(map.updateMap(cloud(), tracking, sensor), UpdateResult::Committed);
+    const auto version = map.mapVersion();
+    const auto s = map.regionSnapshot({{-6, -1, -1}, {3, 2, 2}});
+    EXPECT_EQ(s.version, version);
+    const auto state = [&](double x, double y, double z) {
+        return s.at(static_cast<int>(std::floor((x - s.origin.x()) / s.resolution_m)),
+            static_cast<int>(std::floor((y - s.origin.y()) / s.resolution_m)),
+            static_cast<int>(std::floor((z - s.origin.z()) / s.resolution_m)));
+    };
+    EXPECT_EQ(state(2.25, 1.25, 0.25), VoxelState::Occupied);
+    EXPECT_EQ(state(1.25, 1.25, 0.25), VoxelState::KnownFree);
+    EXPECT_EQ(state(-0.25, -0.25, 0.25), VoxelState::Unknown);
+    EXPECT_EQ(state(-5.75, 0.25, 0.25), VoxelState::Unavailable);
+    EXPECT_EQ(state(0.25, 0.25, -0.25), VoxelState::Unavailable);
+    EXPECT_EQ(state(0.25, 0.25, 1.75), VoxelState::Unavailable);
+    EXPECT_EQ(s.at(-1, 0, 0), VoxelState::Unavailable);
+    map.updateMap(cloud(), Vec3{20.25, 0.25, 0.25}, Vec3{20.25, 0.25, 0.25});
+    EXPECT_GT(map.mapVersion(), version);
+    EXPECT_EQ(state(2.25, 1.25, 0.25), VoxelState::Occupied);
+    EXPECT_THROW(map.regionSnapshot({Vec3::Constant(-100), Vec3::Constant(100)}), std::invalid_argument);
+    EXPECT_THROW(map.regionSnapshot({Vec3::Zero(), Vec3::Zero()}), std::invalid_argument);
+}
